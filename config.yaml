@@ -1,0 +1,63 @@
+# svn-server-next 主配置文件。Web 页面保存设置时会重写此文件。
+server:
+    listen: :8080
+    session_timeout_minutes: 120
+    init_admin_password: ""
+    public_host: ""
+log:
+    level: info
+    file: ""
+    max_size_mb: 50
+    max_backups: 10
+    max_age_days: 30
+storage:
+    data_dir: data
+    repos_dir: ""
+    backup_dir: ""
+    cert_dir: ""
+    secret_dir: ""
+database:
+    driver: sqlite
+    dsn: ""
+svn:
+    use_bundled: true
+    bin_dir: ""
+    realm: svn-server-next
+svnserve:
+    enabled: true
+    listen_host: 0.0.0.0
+    port: 3690
+apache:
+    http_enabled: false
+    http_port: 80
+    https_enabled: false
+    https_port: 443
+    force_https: false
+    server_name: localhost
+    location_path: /svn
+    mode: managed
+    binary: httpd
+    server_root: ""
+    modules: []
+    include_file: ""
+    reload_command: []
+    test_command: []
+runtime:
+    run_user: ""
+    run_group: ""
+acme:
+    enabled: false
+    email: ""
+    directory_url: https://acme-v02.api.letsencrypt.org/directory
+    renew_before_days: 30
+    alert_before_days: 15
+hooks:
+    default_timeout_seconds: 30
+    max_output_kb: 64
+    default_allow_revprop_change: false
+retention:
+    audit_log_days: 180
+    hook_log_days: 30
+    backup_keep_default: 7
+alert:
+    webhook_url: ""
