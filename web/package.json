@@ -1,0 +1,30 @@
+{
+  "name": "svn-server-next-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@codemirror/lang-javascript": "^6.2.2",
+    "@codemirror/lang-python": "^6.1.6",
+    "@codemirror/legacy-modes": "^6.4.1",
+    "@codemirror/language": "^6.10.3",
+    "@codemirror/state": "^6.4.1",
+    "@codemirror/view": "^6.34.1",
+    "@element-plus/icons-vue": "^2.3.1",
+    "axios": "^1.7.7",
+    "codemirror": "^6.0.1",
+    "echarts": "^5.5.1",
+    "element-plus": "^2.8.6",
+    "highlight.js": "^11.10.0",
+    "vue": "^3.5.12",
+    "vue-router": "^4.4.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.1.4",
+    "vite": "^5.4.10"
+  }
+}

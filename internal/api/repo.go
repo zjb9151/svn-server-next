@@ -1,0 +1,512 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"mime"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/zjb9151/svn-server-next/internal/core"
+	"github.com/zjb9151/svn-server-next/internal/model"
+	"github.com/zjb9151/svn-server-next/internal/svn"
+)
+
+type repoView struct {
+	model.SvnRepo
+	Revision int64  `json:"revision"`
+	UUID     string `json:"uuid,omitempty"`
+	SvnURL   string `json:"svn_url"`
+	HTTPURL  string `json:"http_url"`
+	HTTPSURL string `json:"https_url"`
+	Error    string `json:"error,omitempty"`
+}
+
+func (s *Server) repoURLs(c *gin.Context, v *repoView) {
+	cfg := s.app.Cfg.Get()
+	host := cfg.Server.PublicHost
+	if host == "" {
+		host = cfg.Apache.ServerName
+		if host == "" || host == "localhost" {
+			if h := c.Request.Host; h != "" {
+				host = strings.Split(h, ":")[0]
+			}
+		}
+	}
+	loc := strings.TrimRight(cfg.Apache.LocationPath, "/")
+	if cfg.Svnserve.Enabled && v.SvnEnabled {
+		port := ""
+		if cfg.Svnserve.Port != 3690 {
+			port = ":" + strconv.Itoa(cfg.Svnserve.Port)
+		}
+		v.SvnURL = fmt.Sprintf("svn://%s%s/%s", host, port, v.Name)
+	}
+	if cfg.Apache.HTTPEnabled && v.HTTPEnabled {
+		port := ""
+		if cfg.Apache.HTTPPort != 80 {
+			port = ":" + strconv.Itoa(cfg.Apache.HTTPPort)
+		}
+		v.HTTPURL = fmt.Sprintf("http://%s%s%s/%s", host, port, loc, v.Name)
+	}
+	if cfg.Apache.HTTPSEnabled && v.HTTPEnabled {
+		port := ""
+		if cfg.Apache.HTTPSPort != 443 {
+			port = ":" + strconv.Itoa(cfg.Apache.HTTPSPort)
+		}
+		v.HTTPSURL = fmt.Sprintf("https://%s%s%s/%s", host, port, loc, v.Name)
+	}
+}
+
+func (s *Server) listRepos(c *gin.Context) {
+	var repos []model.SvnRepo
+	q := s.app.DB.Order("name")
+	if kw := c.Query("keyword"); kw != "" {
+		q = q.Where("name LIKE ? OR description LIKE ?", "%"+kw+"%", "%"+kw+"%")
+	}
+	q.Find(&repos)
+	out := make([]repoView, 0, len(repos))
+	for _, r := range repos {
+		v := repoView{SvnRepo: r}
+		if rev, err := s.app.SVN.Youngest(r.Path); err == nil {
+			v.Revision = rev
+		} else {
+			v.Error = err.Error()
+		}
+		s.repoURLs(c, &v)
+		out = append(out, v)
+	}
+	ok(c, out)
+}
+
+func (s *Server) repo(c *gin.Context) (*model.SvnRepo, bool) {
+	id, okk := idParam(c, "id")
+	if !okk {
+		return nil, false
+	}
+	r, err := s.app.GetRepo(id)
+	if err != nil {
+		failErr(c, err)
+		return nil, false
+	}
+	return r, true
+}
+
+func (s *Server) getRepo(c *gin.Context) {
+	r, okk := s.repo(c)
+	if !okk {
+		return
+	}
+	v := repoView{SvnRepo: *r}
+	if rev, err := s.app.SVN.Youngest(r.Path); err == nil {
+		v.Revision = rev
+	} else {
+		v.Error = err.Error()
+	}
+	v.UUID, _ = s.app.SVN.UUID(r.Path)
+	s.repoURLs(c, &v)
+	ok(c, v)
+}
+
+func (s *Server) createRepo(c *gin.Context) {
+	var in core.RepoInput
+	if !bind(c, &in) {
+		return
+	}
+	r, err := s.app.CreateRepo(in, actor(c))
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	ok(c, r)
+}
+
+func (s *Server) importRepos(c *gin.Context) {
+	names, err := s.app.ImportRepos(actor(c))
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	ok(c, names)
+}
+
+func (s *Server) updateRepo(c *gin.Context) {
+	id, okk := idParam(c, "id")
+	if !okk {
+		return
+	}
+	var in core.RepoUpdate
+	if !bind(c, &in) {
+		return
+	}
+	r, err := s.app.UpdateRepo(id, in, actor(c))
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	ok(c, r)
+}
+
+func (s *Server) renameRepo(c *gin.Context) {
+	id, okk := idParam(c, "id")
+	if !okk {
+		return
+	}
+	var in struct {
+		Name string `json:"name" binding:"required"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	r, err := s.app.RenameRepo(id, in.Name, actor(c))
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	ok(c, r)
+}
+
+func (s *Server) deleteRepo(c *gin.Context) {
+	id, okk := idParam(c, "id")
+	if !okk {
+		return
+	}
+	var in struct {
+		Confirm       string `json:"confirm"`
+		DeleteBackups bool   `json:"delete_backups"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	r, err := s.app.GetRepo(id)
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	if in.Confirm != r.Name {
+		fail(c, http.StatusBadRequest, "请输入仓库名称确认删除")
+		return
+	}
+	if err := s.app.DeleteRepo(id, in.DeleteBackups, actor(c)); err != nil {
+		failErr(c, err)
+		return
+	}
+	ok(c, nil)
+}
+
+// Browsing ------------------------------------------------------------------
+
+func cleanQueryPath(c *gin.Context) (string, bool) {
+	p, err := svn.CleanPath(c.DefaultQuery("path", "/"))
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return "", false
+	}
+	return p, true
+}
+
+func (s *Server) repoTree(c *gin.Context) {
+	r, okk := s.repo(c)
+	if !okk {
+		return
+	}
+	p, okk := cleanQueryPath(c)
+	if !okk {
+		return
+	}
+	entries, err := s.app.SVN.List(r.Path, p, c.Query("rev"))
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	ok(c, entries)
+}
+
+const maxPreview = 1 << 20 // 1 MiB
+
+func isText(b []byte) bool {
+	if bytes.IndexByte(b, 0) >= 0 {
+		return false
+	}
+	return utf8.Valid(b) || len(b) == 0
+}
+
+func (s *Server) repoFile(c *gin.Context) {
+	r, okk := s.repo(c)
+	if !okk {
+		return
+	}
+	p, okk := cleanQueryPath(c)
+	if !okk {
+		return
+	}
+	rev := c.Query("rev")
+	size, err := s.app.SVN.FileSize(r.Path, p, rev)
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	res := gin.H{"path": p, "size": size, "name": path.Base(p)}
+	if size > maxPreview {
+		res["too_large"] = true
+		ok(c, res)
+		return
+	}
+	var buf bytes.Buffer
+	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Minute)
+	defer cancel()
+	if err := s.app.SVN.Cat(ctx, r.Path, p, rev, &buf); err != nil {
+		failErr(c, err)
+		return
+	}
+	if !isText(buf.Bytes()) {
+		res["binary"] = true
+		ok(c, res)
+		return
+	}
+	res["content"] = buf.String()
+	ok(c, res)
+}
+
+func (s *Server) repoDownload(c *gin.Context) {
+	r, okk := s.repo(c)
+	if !okk {
+		return
+	}
+	p, okk := cleanQueryPath(c)
+	if !okk {
+		return
+	}
+	rev := c.Query("rev")
+	size, err := s.app.SVN.FileSize(r.Path, p, rev)
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	name := path.Base(p)
+	ct := mime.TypeByExtension(path.Ext(name))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	c.Header("Content-Type", ct)
+	c.Header("Content-Length", strconv.FormatInt(size, 10))
+	c.Header("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
+	_ = s.app.SVN.Cat(c.Request.Context(), r.Path, p, rev, c.Writer)
+}
+
+func (s *Server) repoLog(c *gin.Context) {
+	r, okk := s.repo(c)
+	if !okk {
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	if limit <= 0 || limit > 1000 {
+		limit = 50
+	}
+	q := svn.LogQuery{Top: c.Query("top"), Limit: limit, Search: c.Query("search"), Verbose: true}
+	// time filter: from/to as yyyy-mm-dd, converted to {date} revisions
+	if to := c.Query("to"); to != "" {
+		if t, err := time.Parse("2006-01-02", to); err == nil {
+			q.Top = "{" + t.AddDate(0, 0, 1).Format("2006-01-02") + "}"
+		}
+	}
+	if from := c.Query("from"); from != "" {
+		if _, err := time.Parse("2006-01-02", from); err == nil {
+			q.Bottom = "{" + from + "}"
+		}
+	}
+	if a := c.Query("author"); a != "" && q.Search == "" {
+		q.Search = a
+	}
+	entries, err := s.app.SVN.Log(r.Path, q)
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	// "{date}" ranges include the revision before the date; drop entries outside the window
+	if from := c.Query("from"); from != "" {
+		filtered := entries[:0]
+		for _, e := range entries {
+			if e.Date >= from {
+				filtered = append(filtered, e)
+			}
+		}
+		entries = filtered
+	}
+	if a := c.Query("author"); a != "" {
+		filtered := entries[:0]
+		for _, e := range entries {
+			if e.Author == a {
+				filtered = append(filtered, e)
+			}
+		}
+		entries = filtered
+	}
+	ok(c, entries)
+}
+
+func (s *Server) repoRevision(c *gin.Context) {
+	r, okk := s.repo(c)
+	if !okk {
+		return
+	}
+	rev, err := strconv.ParseInt(c.Param("rev"), 10, 64)
+	if err != nil || rev < 1 {
+		fail(c, http.StatusBadRequest, "版本号无效")
+		return
+	}
+	entries, err := s.app.SVN.Log(r.Path, svn.LogQuery{Top: strconv.FormatInt(rev, 10), Bottom: strconv.FormatInt(rev, 10), Verbose: true})
+	if err != nil || len(entries) == 0 {
+		fail(c, http.StatusNotFound, "版本不存在")
+		return
+	}
+	diff, truncated, _ := s.app.SVN.Diff(r.Path, rev, 512*1024)
+	ok(c, gin.H{"log": entries[0], "diff": diff, "diff_truncated": truncated})
+}
+
+// repoHeatmap aggregates commits per day for the last N days (default 365).
+func (s *Server) repoHeatmap(c *gin.Context) {
+	r, okk := s.repo(c)
+	if !okk {
+		return
+	}
+	days, _ := strconv.Atoi(c.DefaultQuery("days", "365"))
+	if days <= 0 || days > 3650 {
+		days = 365
+	}
+	from := time.Now().AddDate(0, 0, -days)
+	entries, err := s.app.SVN.Log(r.Path, svn.LogQuery{Bottom: "{" + from.Format("2006-01-02") + "}", Quiet: true})
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	perDay := map[string]int{}
+	authors := map[string]int{}
+	hours := make([]int, 24)
+	weekdays := make([]int, 7)
+	total := 0
+	for _, e := range entries {
+		t, err := time.Parse(time.RFC3339Nano, e.Date)
+		if err != nil || t.Before(from) {
+			continue
+		}
+		t = t.Local()
+		perDay[t.Format("2006-01-02")]++
+		authors[e.Author]++
+		hours[t.Hour()]++
+		weekdays[int(t.Weekday())]++
+		total++
+	}
+	ok(c, gin.H{"from": from.Format("2006-01-02"), "to": time.Now().Format("2006-01-02"), "days": perDay,
+		"authors": authors, "hours": hours, "weekdays": weekdays, "total": total})
+}
+
+// Locks ------------------------------------------------------------------------
+
+func (s *Server) listLocks(c *gin.Context) {
+	r, okk := s.repo(c)
+	if !okk {
+		return
+	}
+	locks, err := s.app.SVN.Locks(r.Path)
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	ok(c, locks)
+}
+
+func (s *Server) lockPath(c *gin.Context) {
+	r, okk := s.repo(c)
+	if !okk {
+		return
+	}
+	var in struct {
+		Path    string `json:"path" binding:"required"`
+		Owner   string `json:"owner"`
+		Comment string `json:"comment"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	p, err := svn.CleanPath(in.Path)
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	owner := in.Owner
+	if owner == "" {
+		owner = actor(c).Name
+	}
+	if !core.NameRe.MatchString(owner) {
+		fail(c, http.StatusBadRequest, "锁拥有者无效")
+		return
+	}
+	err = s.app.SVN.LockPath(r.Path, p, owner, in.Comment)
+	s.app.Audit(actor(c), "lock", "lock", r.Name+p, "owner="+owner, err == nil)
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	ok(c, nil)
+}
+
+// unlockPath unlocks (with token check) or force-unlocks a path.
+func (s *Server) unlockPath(c *gin.Context) {
+	r, okk := s.repo(c)
+	if !okk {
+		return
+	}
+	var in struct {
+		Paths []string `json:"paths" binding:"required"`
+		Force bool     `json:"force"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	locks, err := s.app.SVN.Locks(r.Path)
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	byPath := map[string]svn.Lock{}
+	for _, l := range locks {
+		byPath[l.Path] = l
+	}
+	errs := []string{}
+	for _, raw := range in.Paths {
+		p, err := svn.CleanPath(raw)
+		if err != nil {
+			errs = append(errs, raw+": "+err.Error())
+			continue
+		}
+		l, found := byPath[p]
+		if !found {
+			errs = append(errs, p+": 未加锁")
+			continue
+		}
+		action := "unlock"
+		if in.Force {
+			action = "force-unlock"
+			err = s.app.SVN.RemoveLock(r.Path, p)
+		} else {
+			err = s.app.SVN.UnlockPath(r.Path, p, l.Owner, l.Token)
+		}
+		s.app.Audit(actor(c), "lock", action, r.Name+p, "owner="+l.Owner, err == nil)
+		if err != nil {
+			errs = append(errs, p+": "+err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		fail(c, http.StatusBadRequest, strings.Join(errs, "；"))
+		return
+	}
+	ok(c, nil)
+}

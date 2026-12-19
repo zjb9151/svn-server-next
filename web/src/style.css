@@ -1,0 +1,49 @@
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+  font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  background: #f3f5f9;
+}
+.page-card {
+  margin-bottom: 16px;
+}
+.toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.toolbar .spacer {
+  flex: 1;
+}
+.mono {
+  font-family: Consolas, 'JetBrains Mono', Menlo, monospace;
+  font-size: 13px;
+}
+pre.output {
+  background: #1e1e1e;
+  color: #d4d4d4;
+  padding: 10px 12px;
+  border-radius: 4px;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 4px 0;
+}
+.muted {
+  color: #909399;
+  font-size: 12px;
+}
+.stat-value {
+  font-size: 28px;
+  font-weight: 600;
+  color: #303133;
+}
+.stat-label {
+  color: #909399;
+  margin-top: 4px;
+}
