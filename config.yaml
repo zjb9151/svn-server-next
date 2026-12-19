@@ -1,4 +1,5 @@
 # svn-server-next 主配置文件。Web 页面保存设置时会重写此文件。
+# 注意：路径可以是相对路径（相对于程序运行目录）或绝对路径。
 server:
     listen: :8080
     session_timeout_minutes: 120
@@ -6,19 +7,19 @@ server:
     public_host: ""
 log:
     level: info
-    file: ""
+    file: data/logs/svn-server-next.log
     max_size_mb: 50
     max_backups: 10
     max_age_days: 30
 storage:
     data_dir: data
-    repos_dir: ""
-    backup_dir: ""
-    cert_dir: ""
-    secret_dir: ""
+    repos_dir: data/repos
+    backup_dir: data/backups
+    cert_dir: data/certs
+    secret_dir: data/secrets
 database:
     driver: sqlite
-    dsn: ""
+    dsn: data/svn-server-next.db
 svn:
     use_bundled: true
     bin_dir: ""
@@ -28,8 +29,8 @@ svnserve:
     listen_host: 0.0.0.0
     port: 3690
 apache:
-    http_enabled: false
-    http_port: 80
+    http_enabled: true
+    http_port: 8180
     https_enabled: false
     https_port: 443
     force_https: false

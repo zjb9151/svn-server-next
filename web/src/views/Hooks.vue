@@ -1,6 +1,6 @@
 <template>
   <div>
-    <PageHead title="钩子与规则" sub="管理提交钩子、执行日志、模板库和密钥。" />
+    <PageHead title="钩子与规则" sub="管理提交钩子、执行日志、模板库、密钥和告警设置。" />
     
     <div class="panel tabs-panel">
       <el-tabs v-model="tab" class="hooks-tabs">
@@ -83,6 +83,21 @@
             </el-table-column>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="钩子设置" name="settings">
+          <el-form :model="cfg" label-width="160px" :disabled="!isAdmin" style="max-width: 760px">
+            <el-divider content-position="left">钩子</el-divider>
+            <el-form-item label="默认超时(秒)"><el-input-number v-model="cfg.hooks.default_timeout_seconds" :min="1" :max="3600" /></el-form-item>
+            <el-form-item label="输出捕获上限(KB)"><el-input-number v-model="cfg.hooks.max_output_kb" :min="1" :max="10240" /></el-form-item>
+            <el-form-item label="新仓库允许修改日志"><el-switch v-model="cfg.hooks.default_allow_revprop_change" /></el-form-item>
+
+            <el-divider content-position="left">告警</el-divider>
+            <el-form-item label="告警 Webhook"><el-input v-model="cfg.alert.webhook_url" placeholder="告警以 JSON POST 推送，留空不推送" /></el-form-item>
+          </el-form>
+          <div v-if="isAdmin" style="margin-top: 16px">
+            <el-button type="primary" :loading="savingCfg" @click="saveCfg">保存</el-button>
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -159,6 +174,8 @@ const tab = ref('logs')
 const repos = ref([])
 const kinds = ref([])
 const interpreters = ref([])
+const cfg = ref({ hooks: {}, alert: {} })
+const savingCfg = ref(false)
 const q = reactive({ repo_id: route.query.repo_id ? Number(route.query.repo_id) : null, hook_type: route.query.hook_type || null, result: null, dry_run: null })
 const logs = ref([])
 const logTotal = ref(0)
@@ -220,6 +237,28 @@ async function removeSecret(row) {
   await http.delete(`/secrets/${encodeURIComponent(row.name)}`)
   loadSecrets()
 }
+
+async function loadConfig() {
+  try {
+    const d = await http.get('/system/settings')
+    cfg.value = d.config
+  } catch (e) {
+    ElMessage.error('加载配置失败: ' + e.message)
+  }
+}
+
+async function saveCfg() {
+  savingCfg.value = true
+  try {
+    await http.put('/system/settings', { config: cfg.value })
+    ElMessage.success('已保存')
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    savingCfg.value = false
+  }
+}
+
 onMounted(async () => {
   const [r, k] = await Promise.all([http.get('/repos'), http.get('/hook-kinds')])
   repos.value = r
@@ -228,6 +267,7 @@ onMounted(async () => {
   loadLogs()
   loadTemplates()
   loadSecrets()
+  loadConfig()
 })
 </script>
 

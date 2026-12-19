@@ -1,14 +1,23 @@
 <template>
-  <el-card>
-    <div class="toolbar">
-      <el-date-picker v-model="range" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" style="width: 260px" />
-      <el-input v-model="q.actor" placeholder="操作人" clearable style="width: 130px" />
-      <el-select v-model="q.category" clearable placeholder="全部分类" style="width: 130px">
-        <el-option v-for="(l, k) in categories" :key="k" :value="k" :label="l" />
-      </el-select>
-      <el-input v-model="q.keyword" placeholder="关键字" clearable style="width: 180px" />
-      <el-button type="primary" @click="load(1)">查询</el-button>
+  <div>
+    <div class="page-head">
+      <div>
+        <div class="eyebrow">系统管理</div>
+        <h1>审计日志</h1>
+        <div class="sub">记录所有用户操作行为，支持按时间、操作人、分类和关键字查询。</div>
+      </div>
     </div>
+
+    <div class="panel">
+      <div class="toolbar">
+        <el-date-picker v-model="range" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" style="width: 260px" />
+        <el-input v-model="q.actor" placeholder="操作人" clearable style="width: 130px" />
+        <el-select v-model="q.category" clearable placeholder="全部分类" style="width: 130px">
+          <el-option v-for="(l, k) in categories" :key="k" :value="k" :label="l" />
+        </el-select>
+        <el-input v-model="q.keyword" placeholder="关键字" clearable style="width: 180px" />
+        <el-button type="primary" @click="load(1)">查询</el-button>
+      </div>
     <el-table :data="list" size="small">
       <el-table-column label="时间" width="160"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
       <el-table-column label="操作人" width="120">
@@ -24,7 +33,8 @@
       </el-table-column>
     </el-table>
     <el-pagination style="margin-top: 12px" layout="total, prev, pager, next" :total="total" :page-size="20" v-model:current-page="page" @current-change="load" />
-  </el-card>
+    </div>
+  </div>
 </template>
 
 <script setup>

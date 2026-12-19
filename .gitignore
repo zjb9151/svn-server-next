@@ -25,3 +25,18 @@ web/node_modules/
 *.log
 resetpw_tmp/
 tmp_reset_pw.go
+
+# Error log files
+*.err
+
+# Local scripts (PowerShell, batch)
+*.ps1
+*.psm1
+*.bat
+*.cmd
+
+# Runtime files (PIDs, locks)
+runtime/
+
+# Local configuration files (machine-specific paths)
+config.local.yaml

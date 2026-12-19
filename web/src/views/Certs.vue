@@ -9,167 +9,149 @@
     </div>
 
     <!-- Main Tabs -->
-    <div class="panel tabs-panel" style="padding: 0">
+    <div class="panel tabs-panel">
       <el-tabs v-model="activeTab" class="cert-tabs" @tab-change="onTabChange">
-        <el-tab-pane label="证书列表" name="list" />
-        <el-tab-pane label="ACME 账户" name="acme_accounts" />
-        <el-tab-pane label="DNS 账户" name="dns_accounts" />
+        <el-tab-pane label="证书列表" name="list">
+          <div class="toolbar">
+            <el-button type="primary" icon="Plus" @click="openApply" v-if="isAdmin">申请证书</el-button>
+            <el-button icon="Upload" @click="openUpload()" v-if="isAdmin">上传证书</el-button>
+            <span class="spacer" />
+            <el-input v-model="search" placeholder="搜索域名" style="width:200px" clearable>
+              <template #prefix><el-icon><Search /></el-icon></template>
+            </el-input>
+            <el-button icon="Refresh" circle @click="load" />
+          </div>
+
+          <el-table :data="filteredList" style="width:100%">
+            <el-table-column type="selection" width="40" />
+            <el-table-column label="ID" prop="id" width="60" />
+            <el-table-column label="域名" min-width="160">
+              <template #default="{ row }">
+                <div style="font-weight:600;color:var(--text)">{{ primaryDomain(row) }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="其他域名" min-width="140" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="muted">{{ extraDomains(row) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="申请方式" width="100">
+              <template #default="{ row }">
+                {{ row.source === 'acme' ? 'DNS 账号' : '上传' }}
+              </template>
+            </el-table-column>
+            <el-table-column label="ACME 账号" width="140" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span v-if="row.source === 'acme'" class="muted">{{ row.acme_email || cfg.acme.email }}</span>
+                <span v-else class="muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tooltip :disabled="!row.message" :content="row.message">
+                  <span :class="['chip', statusChip[row.status]]">{{ statusLabel[row.status] || row.status }}</span>
+                </el-tooltip>
+              </template>
+            </el-table-column>
+            <el-table-column label="日志" width="70">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="showLog(row)">查看</el-button>
+              </template>
+            </el-table-column>
+            <el-table-column label="颁发机构" width="120" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.issuer_short || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="备注" width="100" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.remark || '' }}</template>
+            </el-table-column>
+            <el-table-column label="自动续签" width="90">
+              <template #default="{ row }">
+                <el-switch
+                  v-if="row.source === 'acme'"
+                  :model-value="row.auto_renew"
+                  @change="toggleAuto(row)"
+                  :disabled="!isAdmin"
+                />
+                <span v-else class="muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="过期时间" width="160" sortable>
+              <template #default="{ row }">
+                <span v-if="row.status === 'pending'" class="muted">-</span>
+                <span v-else>{{ fmtTime(row.not_after) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="160" v-if="isAdmin" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="showDetail(row)">详情</el-button>
+                <el-button v-if="row.source === 'acme'" link type="primary" size="small" @click="confirmRenew(row)">申请</el-button>
+                <el-button link type="primary" size="small" @click="row.source === 'acme' ? openApplyEdit(row) : openUpload(row)">编辑</el-button>
+                <el-dropdown trigger="click" @command="(cmd) => handleMore(cmd, row)">
+                  <el-button link type="primary" size="small">更多<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item command="bind">{{ row.bound ? '解绑 HTTPS' : '绑定 HTTPS' }}</el-dropdown-item>
+                      <el-dropdown-item command="download">下载</el-dropdown-item>
+                      <el-dropdown-item command="delete" divided style="color:#d03838">删除并吊销</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+              </template>
+            </el-table-column>
+          </el-table>
+
+        </el-tab-pane>
+
+        <el-tab-pane label="ACME 账户" name="acme_accounts">
+          <div class="toolbar">
+            <el-button type="primary" icon="Plus" @click="openAcmeAccount(null)" v-if="isAdmin">创建</el-button>
+          </div>
+          <p class="muted" style="margin:0 0 12px">ACME 账户用于申请免费证书</p>
+          <el-table :data="acmeAccounts" style="width:100%">
+            <el-table-column label="邮箱" prop="email" min-width="200" />
+            <el-table-column label="账号类型" width="150">
+              <template #default="{ row }">{{ row.ca_type || `Let's Encrypt` }}</template>
+            </el-table-column>
+            <el-table-column label="密钥算法" width="120">
+              <template #default="{ row }">{{ row.key_type || 'RSA 2048' }}</template>
+            </el-table-column>
+            <el-table-column label="URL" min-width="300" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="muted mono">{{ row.directory_url || acmeProviderUrl(row.ca_type) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="80" v-if="isAdmin">
+              <template #default="{ row }">
+                <el-button link type="danger" size="small" @click="deleteAcmeAccount(row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="DNS 账户" name="dns_accounts">
+          <div class="toolbar">
+            <el-button type="primary" icon="Plus" @click="openDnsAccount(null)" v-if="isAdmin">创建</el-button>
+          </div>
+          <el-table :data="dnsAccounts" style="width:100%">
+            <el-table-column label="名称" prop="name" min-width="200" />
+            <el-table-column label="类型" prop="provider_type" min-width="160" />
+            <el-table-column label="操作" width="120" v-if="isAdmin">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openDnsAccount(row)">编辑</el-button>
+                <el-dropdown trigger="click" @command="(cmd) => handleDnsMore(cmd, row)">
+                  <el-button link type="primary" size="small">更多<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item command="delete" style="color:#d03838">删除</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
-
-    <!-- ===== 证书列表 ===== -->
-    <template v-if="activeTab === 'list'">
-      <div class="panel">
-        <div class="toolbar">
-          <el-button type="primary" icon="Plus" @click="openApply" v-if="isAdmin">申请证书</el-button>
-          <el-button icon="Upload" @click="openUpload()" v-if="isAdmin">上传证书</el-button>
-          <span class="spacer" />
-          <el-input v-model="search" placeholder="搜索域名" style="width:200px" clearable>
-            <template #prefix><el-icon><Search /></el-icon></template>
-          </el-input>
-          <el-button icon="Refresh" circle @click="load" />
-        </div>
-
-        <el-table :data="filteredList" style="width:100%">
-          <el-table-column type="selection" width="40" />
-          <el-table-column label="ID" prop="id" width="60" />
-          <el-table-column label="域名" min-width="160">
-            <template #default="{ row }">
-              <div style="font-weight:600;color:var(--text)">{{ primaryDomain(row) }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="其他域名" min-width="140" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span class="muted">{{ extraDomains(row) }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="申请方式" width="100">
-            <template #default="{ row }">
-              {{ row.source === 'acme' ? 'DNS 账号' : '上传' }}
-            </template>
-          </el-table-column>
-          <el-table-column label="ACME 账号" width="140" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span v-if="row.source === 'acme'" class="muted">{{ row.acme_email || cfg.acme.email }}</span>
-              <span v-else class="muted">-</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="90">
-            <template #default="{ row }">
-              <el-tooltip :disabled="!row.message" :content="row.message">
-                <span :class="['chip', statusChip[row.status]]">{{ statusLabel[row.status] || row.status }}</span>
-              </el-tooltip>
-            </template>
-          </el-table-column>
-          <el-table-column label="日志" width="70">
-            <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="showLog(row)">查看</el-button>
-            </template>
-          </el-table-column>
-          <el-table-column label="颁发机构" width="120" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.issuer_short || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="备注" width="100" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.remark || '' }}</template>
-          </el-table-column>
-          <el-table-column label="自动续签" width="90">
-            <template #default="{ row }">
-              <el-switch
-                v-if="row.source === 'acme'"
-                :model-value="row.auto_renew"
-                @change="toggleAuto(row)"
-                :disabled="!isAdmin"
-              />
-              <span v-else class="muted">-</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="过期时间" width="160" sortable>
-            <template #default="{ row }">
-              <span v-if="row.status === 'pending'" class="muted">-</span>
-              <span v-else>{{ fmtTime(row.not_after) }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="160" v-if="isAdmin" fixed="right">
-            <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="showDetail(row)">详情</el-button>
-              <el-button v-if="row.source === 'acme'" link type="primary" size="small" @click="confirmRenew(row)">申请</el-button>
-              <el-button link type="primary" size="small" @click="row.source === 'acme' ? openApplyEdit(row) : openUpload(row)">编辑</el-button>
-              <el-dropdown trigger="click" @command="(cmd) => handleMore(cmd, row)">
-                <el-button link type="primary" size="small">更多<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item command="bind">{{ row.bound ? '解绑 HTTPS' : '绑定 HTTPS' }}</el-dropdown-item>
-                    <el-dropdown-item command="download">下载</el-dropdown-item>
-                    <el-dropdown-item command="delete" divided style="color:#d03838">删除并吊销</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-            </template>
-          </el-table-column>
-        </el-table>
-
-        <div class="panel-foot">
-          <span>证书到期前 <b>{{ cfg.acme?.alert_before_days || 30 }}</b> 天告警，到期前 <b>{{ cfg.acme?.renew_before_days || 20 }}</b> 天自动续期</span>
-        </div>
-      </div>
-    </template>
-
-    <!-- ===== ACME 账户 ===== -->
-    <template v-if="activeTab === 'acme_accounts'">
-      <div class="panel">
-        <div class="toolbar">
-          <el-button icon="ArrowLeft" @click="activeTab='list'" size="small">返回</el-button>
-          <el-button type="primary" icon="Plus" @click="openAcmeAccount(null)" v-if="isAdmin">创建</el-button>
-        </div>
-        <p class="muted" style="margin:0 0 12px">ACME 账户用于申请免费证书</p>
-        <el-table :data="acmeAccounts" style="width:100%">
-          <el-table-column label="邮箱" prop="email" min-width="200" />
-          <el-table-column label="账号类型" width="150">
-            <template #default="{ row }">{{ row.ca_type || `Let's Encrypt` }}</template>
-          </el-table-column>
-          <el-table-column label="密钥算法" width="120">
-            <template #default="{ row }">{{ row.key_type || 'RSA 2048' }}</template>
-          </el-table-column>
-          <el-table-column label="URL" min-width="300" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span class="muted mono">{{ row.directory_url || acmeProviderUrl(row.ca_type) }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="80" v-if="isAdmin">
-            <template #default="{ row }">
-              <el-button link type="danger" size="small" @click="deleteAcmeAccount(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </div>
-    </template>
-
-    <!-- ===== DNS 账户 ===== -->
-    <template v-if="activeTab === 'dns_accounts'">
-      <div class="panel">
-        <div class="toolbar">
-          <el-button icon="ArrowLeft" @click="activeTab='list'" size="small">返回</el-button>
-          <el-button type="primary" icon="Plus" @click="openDnsAccount(null)" v-if="isAdmin">创建</el-button>
-        </div>
-        <el-table :data="dnsAccounts" style="width:100%">
-          <el-table-column label="名称" prop="name" min-width="200" />
-          <el-table-column label="类型" prop="provider_type" min-width="160" />
-          <el-table-column label="操作" width="120" v-if="isAdmin">
-            <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openDnsAccount(row)">编辑</el-button>
-              <el-dropdown trigger="click" @command="(cmd) => handleDnsMore(cmd, row)">
-                <el-button link type="primary" size="small">更多<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item command="delete" style="color:#d03838">删除</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-            </template>
-          </el-table-column>
-        </el-table>
-      </div>
-    </template>
   </div>
 
   <!-- ===== 申请/编辑证书 Dialog ===== -->
@@ -844,9 +826,52 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.tabs-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
 .cert-tabs :deep(.el-tabs__header) {
   margin: 0;
   border-bottom: 1px solid var(--line);
+  background: #fafbfc;
+  padding: 0 20px;
+}
+
+.cert-tabs :deep(.el-tabs__item) {
+  font-size: 13px;
+  color: var(--text-2);
+  height: 48px;
+}
+
+.cert-tabs :deep(.el-tabs__item.is-active) {
+  color: var(--brand);
+}
+
+.cert-tabs :deep(.el-tabs__active-bar) {
+  background: var(--brand);
+}
+
+.cert-tabs :deep(.el-tabs__content) {
+  padding: 20px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.muted {
+  color: var(--text-2);
+  font-size: 12px;
 }
 
 .apply-type-tabs :deep(.el-tabs__header) {
@@ -862,10 +887,6 @@ onBeforeUnmount(() => {
   display: block;
   margin-left: 10px;
   margin-top: 4px;
-}
-
-.tabs-panel {
-  border-bottom: none !important;
 }
 
 .mono {

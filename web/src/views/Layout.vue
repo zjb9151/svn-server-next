@@ -2,9 +2,11 @@
   <div class="shell">
     <aside class="aside">
       <div class="brand">
-        <div class="icon-tile"><el-icon><Folder /></el-icon></div>
-        <div>
-          <div class="brand-name">FnSVN</div>
+        <div class="brand-icon">
+          <el-icon><Folder /></el-icon>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">SVN Server Web</div>
           <div class="brand-sub">版本管理控制台</div>
         </div>
       </div>
@@ -176,13 +178,31 @@ async function savePw() {
   gap: 10px;
   padding: 0 6px 18px;
 }
+.brand-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #14a0e6, #0a86cf);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+.brand-text {
+  display: flex;
+  flex-direction: column;
+}
 .brand-name {
-  font-size: 20px;
-  font-weight: 800;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  white-space: nowrap;
+  color: #1a1a1a;
 }
 .brand-sub {
   font-size: 11px;
-  color: var(--text-2);
+  color: #6b7c8d;
+  font-weight: 400;
 }
 .nav-group {
   display: flex;

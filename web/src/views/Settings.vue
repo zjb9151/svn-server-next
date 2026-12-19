@@ -1,6 +1,13 @@
 <template>
   <div v-if="cfg">
-    <PageHead title="系统设置" sub="配置 SVN 协议、服务、证书和监控告警。" />
+    <div class="page-head">
+      <div>
+        <div class="eyebrow">系统管理</div>
+        <h1>系统设置</h1>
+        <div class="sub">配置 SVN 协议、服务、证书和系统日志。</div>
+      </div>
+    </div>
+
     <div class="panel tabs-panel">
       <el-tabs v-model="tab" class="settings-tabs">
         <el-tab-pane label="协议与服务" name="proto">
@@ -13,7 +20,26 @@
           <el-divider content-position="left">http / https 协议（Apache mod_dav_svn）</el-divider>
           <el-form-item label="启用 HTTP"><el-switch v-model="cfg.apache.http_enabled" /></el-form-item>
           <el-form-item label="HTTP 端口"><el-input-number v-model="cfg.apache.http_port" :min="1" :max="65535" /></el-form-item>
-          <el-form-item label="启用 HTTPS"><el-switch v-model="cfg.apache.https_enabled" /> <span class="muted" style="margin-left: 8px">需先在证书管理中绑定证书</span></el-form-item>
+          <el-form-item label="启用 HTTPS"><el-switch v-model="cfg.apache.https_enabled" /></el-form-item>
+          <template v-if="cfg.apache.https_enabled">
+            <el-form-item label="SSL 证书" required>
+              <el-select v-model="cfg.apache.ssl_cert_id" placeholder="选择证书" clearable>
+                <el-option v-for="cert in certs" :key="cert.id" :label="`${cert.name || cert.domains} (${cert.status})`" :value="cert.id" />
+              </el-select>
+              <span class="muted" style="display: block; margin-top: 4px">需先在证书管理中创建并绑定证书</span>
+            </el-form-item>
+            <el-form-item label="支持协议版本">
+              <el-checkbox-group v-model="cfg.apache.ssl_protocols">
+                <el-checkbox label="TLS 1.3" value="TLSv1.3" />
+                <el-checkbox label="TLS 1.2" value="TLSv1.2" />
+                <el-checkbox label="TLS 1.1" value="TLSv1.1" />
+                <el-checkbox label="TLS 1.0" value="TLSv1.0" />
+              </el-checkbox-group>
+            </el-form-item>
+            <el-form-item label="加密算法">
+              <el-input v-model="cfg.apache.ssl_ciphers" type="textarea" :rows="3" placeholder="OpenSSL 格式的加密套件列表，留空使用系统默认" />
+            </el-form-item>
+          </template>
           <el-form-item label="HTTPS 端口"><el-input-number v-model="cfg.apache.https_port" :min="1" :max="65535" /></el-form-item>
           <el-form-item label="HTTP 强制跳转 HTTPS"><el-switch v-model="cfg.apache.force_https" /></el-form-item>
           <el-form-item label="站点域名 (ServerName)"><el-input v-model="cfg.apache.server_name" /></el-form-item>
@@ -48,23 +74,6 @@
           <el-form-item label="仓库存储目录"><el-input v-model="cfg.storage.repos_dir" placeholder="例如: D:\svn-repos" /></el-form-item>
           <el-form-item label="备份目录"><el-input v-model="cfg.storage.backup_dir" placeholder="例如: D:\svn-backups" /></el-form-item>
           <p class="muted" style="margin-top: 8px; font-size: 12px">仓库存储目录：所有 SVN 仓库数据的根目录。备份目录：自动备份文件的存储位置。修改后需重启服务。</p>
-        </el-form>
-      </el-tab-pane>
-
-      <el-tab-pane label="钩子 / 证书 / 告警" name="misc">
-        <el-form :model="cfg" label-width="170px" :disabled="!isAdmin" style="max-width: 760px">
-          <el-divider content-position="left">钩子</el-divider>
-          <el-form-item label="默认超时(秒)"><el-input-number v-model="cfg.hooks.default_timeout_seconds" :min="1" :max="3600" /></el-form-item>
-          <el-form-item label="输出捕获上限(KB)"><el-input-number v-model="cfg.hooks.max_output_kb" :min="1" :max="10240" /></el-form-item>
-          <el-form-item label="新仓库允许修改日志"><el-switch v-model="cfg.hooks.default_allow_revprop_change" /></el-form-item>
-          <el-divider content-position="left">ACME 证书</el-divider>
-          <el-form-item label="启用 ACME"><el-switch v-model="cfg.acme.enabled" /></el-form-item>
-          <el-form-item label="账户邮箱"><el-input v-model="cfg.acme.email" /></el-form-item>
-          <el-form-item label="ACME 目录地址"><el-input v-model="cfg.acme.directory_url" /></el-form-item>
-          <el-form-item label="提前续期天数"><el-input-number v-model="cfg.acme.renew_before_days" :min="1" :max="60" /></el-form-item>
-          <el-form-item label="到期提醒天数"><el-input-number v-model="cfg.acme.alert_before_days" :min="1" :max="90" /></el-form-item>
-          <el-divider content-position="left">告警</el-divider>
-          <el-form-item label="告警 Webhook"><el-input v-model="cfg.alert.webhook_url" placeholder="告警以 JSON POST 推送，留空不推送" /></el-form-item>
         </el-form>
       </el-tab-pane>
 
@@ -123,7 +132,7 @@
           <el-table-column label="启动时间" width="160"><template #default="{ row }">{{ fmtTime(row.started_at) }}</template></el-table-column>
           <el-table-column label="错误" prop="last_error" show-overflow-tooltip />
         </el-table>
-        <h4>告警 <el-button v-if="isAdmin && alerts.length" size="small" @click="resolveAll">全部标记已处理</el-button></h4>
+        <h4>系统告警 <el-button v-if="isAdmin && alerts.length" size="small" @click="resolveAll">全部标记已处理</el-button></h4>
         <el-table :data="alerts" size="small">
           <el-table-column label="时间" width="160"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
           <el-table-column label="级别" width="80"><template #default="{ row }"><el-tag size="small" :type="row.level === 'error' ? 'danger' : 'warning'">{{ row.level }}</el-tag></template></el-table-column>
@@ -145,7 +154,7 @@
     </el-tabs>
     </div>
 
-    <div v-if="isAdmin && ['proto', 'misc', 'log'].includes(tab)" style="margin-top: 16px">
+    <div v-if="isAdmin && ['proto', 'log'].includes(tab)" style="margin-top: 16px">
       <el-button type="primary" :loading="saving" @click="save">保存并应用</el-button>
       <el-button @click="load">重置</el-button>
     </div>
@@ -172,6 +181,7 @@ const alerts = ref([])
 const sysLogs = ref([])
 const logKw = ref('')
 const logLines = ref(500)
+const certs = ref([])
 
 async function load() {
   const d = await http.get('/system/settings')
@@ -181,6 +191,13 @@ async function load() {
   modules.value = (d.config.apache.modules || []).map((m) => `${m.name} ${m.file}`).join('\n')
   testCmd.value = (d.config.apache.test_command || []).join(' ')
   reloadCmd.value = (d.config.apache.reload_command || []).join(' ')
+  
+  // Load certificates for HTTPS selection
+  try {
+    certs.value = await http.get('/certs')
+  } catch (e) {
+    certs.value = []
+  }
 }
 const splitCmd = (s) => s.trim().split(/\s+/).filter(Boolean)
 async function save() {

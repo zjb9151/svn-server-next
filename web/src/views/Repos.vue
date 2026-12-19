@@ -24,7 +24,12 @@
       <div class="panel stat">
         <div style="min-width: 0">
           <div class="stat-k">连接协议</div>
-          <div class="stat-v mono small">{{ baseURL || '未启用' }}</div>
+          <div class="stat-v small">
+            <span v-if="baseURL" style="line-height: 1.6">
+              <span v-for="(p, i) in baseURL.split(' | ')" :key="i" style="display: block">{{ p }}</span>
+            </span>
+            <span v-else>未启用</span>
+          </div>
         </div>
         <div class="icon-tile yellow"><el-icon><Link /></el-icon></div>
       </div>
@@ -65,8 +70,14 @@
         <router-link :to="`/repos/${r.id}`" class="repo-name">{{ r.name }}</router-link>
         <div class="repo-desc">{{ r.description || 'SUBVERSION REPOSITORY' }}</div>
         <div class="addr">
-          <span>{{ r.svn_url || r.http_url || r.https_url || '未开放访问协议' }}</span>
-          <el-button v-if="r.svn_url || r.http_url || r.https_url" size="small" icon="CopyDocument" @click="copy(r.svn_url || r.http_url || r.https_url)">复制地址</el-button>
+          <div v-if="getProtocolLines(r).length" style="line-height: 1.8">
+            <div v-for="(p, i) in getProtocolLines(r)" :key="i" style="display: flex; align-items: center; gap: 6px; margin-bottom: 2px">
+              <span class="protocol-dot" :class="`dot-${p.label}`"></span>
+              <span style="flex: 1; font-family: monospace; font-size: 12px; overflow: hidden; text-overflow: ellipsis">{{ p.label }}://{{ p.value.split('://')[1] }}</span>
+              <el-icon class="copy-icon" @click="copy(p.label + '://' + p.value.split('://')[1])"><CopyDocument /></el-icon>
+            </div>
+          </div>
+          <span v-else>未开放访问协议</span>
         </div>
         <div class="repo-foot">
           <router-link :to="`/repos/${r.id}`" class="go">浏览仓库 →</router-link>
@@ -97,10 +108,11 @@
       <div v-if="scanStep === 'select'" style="display: flex; flex-direction: column; gap: 16px">
         <div>
           <label style="display: block; margin-bottom: 8px; font-weight: 500">扫描目录</label>
-          <el-input-group>
-            <el-input v-model="scanDir" placeholder="仓库所在目录，留空则使用默认目录" />
-            <el-button @click="scanRepos" :loading="scanning">扫描</el-button>
-          </el-input-group>
+          <el-input v-model="scanDir" placeholder="仓库所在目录，留空则使用默认目录" :append="scanning ? '扫描中...' : '扫描'">
+            <template #append>
+              <el-button @click="scanRepos" :loading="scanning" :icon="scanning ? 'Loading' : 'Search'">扫描</el-button>
+            </template>
+          </el-input>
           <p class="muted" style="margin-top: 8px">默认目录：{{ reposDir }}</p>
         </div>
       </div>
@@ -196,9 +208,41 @@ const svnPort = computed(() => ui.services.find((s) => s.name === 'svnserve' && 
 const baseURL = computed(() => {
   const r = list.value.find((x) => x.svn_url || x.http_url || x.https_url)
   if (!r) return ''
-  const u = r.svn_url || r.http_url || r.https_url
-  return u.slice(0, u.length - r.name.length - 1)
+  
+  const protocols = []
+  if (r.svn_url) {
+    const u = r.svn_url.slice(0, r.svn_url.length - r.name.length - 1)
+    protocols.push(`svn: ${u}`)
+  }
+  if (r.http_url) {
+    const u = r.http_url.slice(0, r.http_url.length - r.name.length - 1)
+    protocols.push(`http: ${u}`)
+  }
+  if (r.https_url) {
+    const u = r.https_url.slice(0, r.https_url.length - r.name.length - 1)
+    protocols.push(`https: ${u}`)
+  }
+  return protocols.join(' | ')
 })
+
+const getProtocolLines = (r) => {
+  if (!r.svn_url && !r.http_url && !r.https_url) return []
+  
+  const protocols = []
+  if (r.svn_url) {
+    const u = r.svn_url.slice(0, r.svn_url.length - r.name.length - 1)
+    protocols.push({ label: 'svn', value: u })
+  }
+  if (r.http_url) {
+    const u = r.http_url.slice(0, r.http_url.length - r.name.length - 1)
+    protocols.push({ label: 'http', value: u })
+  }
+  if (r.https_url) {
+    const u = r.https_url.slice(0, r.https_url.length - r.name.length - 1)
+    protocols.push({ label: 'https', value: u })
+  }
+  return protocols
+}
 
 async function load() {
   loading.value = true
@@ -349,9 +393,7 @@ onMounted(async () => {
 }
 .stat-v.small {
   font-size: 15px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.6;
 }
 .icon-tile.green {
   background: #e6f8ee;
@@ -372,6 +414,35 @@ onMounted(async () => {
 }
 .root-bar .stat-k {
   margin-bottom: 4px;
+}
+.addr {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.6;
+  margin: 8px 0 12px;
+}
+.copy-icon {
+  cursor: pointer;
+  color: var(--text-2);
+  transition: color 0.2s;
+}
+.copy-icon:hover {
+  color: var(--brand);
+}
+.protocol-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.protocol-dot.dot-svn {
+  background: #0a86cf;
+}
+.protocol-dot.dot-http {
+  background: #18a35c;
+}
+.protocol-dot.dot-https {
+  background: #d39b00;
 }
 .port {
   text-align: right;
