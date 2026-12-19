@@ -182,7 +182,10 @@ func (s *Server) changeAdminPassword(c *gin.Context) {
 		return
 	}
 	var u model.SysUser
-	s.app.DB.First(&u, c.GetUint("user_id"))
+	if err := s.app.DB.First(&u, c.GetUint("user_id")).Error; err != nil {
+		fail(c, http.StatusInternalServerError, "读取用户信息失败: "+err.Error())
+		return
+	}
 	if !core.CheckPassword(u.PasswordHash, in.OldPassword) {
 		s.app.Audit(actor(c), "auth", "password", u.Username, "原密码错误", false)
 		fail(c, http.StatusBadRequest, "原密码错误")
@@ -192,8 +195,15 @@ func (s *Server) changeAdminPassword(c *gin.Context) {
 		failErr(c, err)
 		return
 	}
-	h, _ := core.HashPassword(in.NewPassword)
-	s.app.DB.Model(&u).Update("password_hash", h)
+	h, err := core.HashPassword(in.NewPassword)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.app.DB.Model(&u).Update("password_hash", h).Error; err != nil {
+		fail(c, http.StatusInternalServerError, "保存密码失败: "+err.Error())
+		return
+	}
 	// invalidate other sessions of this user
 	cur, _ := c.Cookie(cookieName)
 	s.app.DB.Where("user_id = ? AND token_hash <> ?", u.ID, hashToken(cur)).Delete(&model.SysSession{})
