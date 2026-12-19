@@ -1,25 +1,58 @@
 <template>
-  <el-container style="height: 100%">
-    <el-aside width="210px" class="aside">
-      <div class="logo">SVN Server Next</div>
-      <el-menu :default-active="active" router background-color="#1f2d3d" text-color="#bfcbd9" active-text-color="#409eff">
-        <el-menu-item index="/"><el-icon><Odometer /></el-icon>仪表盘</el-menu-item>
-        <el-menu-item index="/repos"><el-icon><FolderOpened /></el-icon>仓库管理</el-menu-item>
-        <el-menu-item index="/accounts"><el-icon><User /></el-icon>账号与分组</el-menu-item>
-        <el-menu-item index="/hooks"><el-icon><Connection /></el-icon>钩子中心</el-menu-item>
-        <el-menu-item index="/backups"><el-icon><Box /></el-icon>备份管理</el-menu-item>
-        <el-menu-item index="/certs"><el-icon><Lock /></el-icon>证书管理</el-menu-item>
-        <el-menu-item index="/audit"><el-icon><Document /></el-icon>审计日志</el-menu-item>
-        <el-menu-item index="/settings"><el-icon><Setting /></el-icon>系统设置</el-menu-item>
-      </el-menu>
-    </el-aside>
-    <el-container>
-      <el-header class="header">
-        <span class="title">{{ route.meta.title }}</span>
+  <div class="shell">
+    <aside class="aside">
+      <div class="brand">
+        <div class="icon-tile"><el-icon><Folder /></el-icon></div>
+        <div>
+          <div class="brand-name">FnSVN</div>
+          <div class="brand-sub">版本管理控制台</div>
+        </div>
+      </div>
+
+      <div class="nav-group">工作空间</div>
+      <router-link v-for="n in workNav" :key="n.to" :to="n.to" class="nav" :class="{ active: active === n.to }">
+        <el-icon><component :is="n.icon" /></el-icon>
+        <span>{{ n.label }}</span>
+        <span v-if="n.badge != null" class="badge">{{ n.badge }}</span>
+      </router-link>
+
+      <div class="nav-group">系统</div>
+      <router-link v-for="n in sysNav" :key="n.to" :to="n.to" class="nav" :class="{ active: active === n.to }">
+        <el-icon><component :is="n.icon" /></el-icon>
+        <span>{{ n.label }}</span>
+      </router-link>
+
+      <div class="svc-box">
+        <span class="dot" :class="svcOk ? 'ok' : 'bad'" />
+        <div>
+          <div class="svc-title">SVN 服务{{ svcOk ? '已就绪' : '异常' }}</div>
+          <div class="svc-sub">{{ svcText }}</div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="header">
+        <div class="search">
+          <el-icon><Search /></el-icon>
+          <input v-model="q" placeholder="搜索仓库，快速开始..." @keyup.enter="doSearch" />
+          <button @click="doSearch">搜索</button>
+        </div>
+        <div class="crumb">
+          <span>工作空间</span>
+          <span class="sep">/</span>
+          <router-link v-if="ui.crumb" :to="sectionPath" class="cur-link">{{ section }}</router-link>
+          <span v-else class="cur">{{ section }}</span>
+          <template v-if="ui.crumb"><span class="sep">/</span><span class="cur">{{ ui.crumb }}</span></template>
+        </div>
         <span class="spacer" />
+        <span class="pill"><span class="dot ok" />私有部署</span>
         <el-tag v-if="!isAdmin" type="info" size="small" style="margin-right: 12px">只读</el-tag>
         <el-dropdown @command="onCmd">
-          <span class="user"><el-icon><Avatar /></el-icon> {{ session.user?.username }}</span>
+          <span class="user">
+            <span class="avatar">{{ (session.user?.username || '?')[0].toUpperCase() }}</span>
+            {{ session.user?.username }} · Web 管理员
+          </span>
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="pw">修改密码</el-dropdown-item>
@@ -27,11 +60,16 @@
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-      </el-header>
-      <el-main>
+      </header>
+      <main class="content">
         <router-view :key="route.params.id || route.path" />
-      </el-main>
-    </el-container>
+      </main>
+      <footer class="footer">
+        <span>SVN Server Next · 为每一次提交保驾护航</span>
+        <span class="spacer" />
+        <span>SUBVERSION · SELF HOSTED</span>
+      </footer>
+    </div>
 
     <el-dialog v-model="pwDlg" title="修改管理员密码" width="420px">
       <el-form :model="pw" label-width="80px">
@@ -43,26 +81,63 @@
         <el-button type="primary" @click="savePw">保存</el-button>
       </template>
     </el-dialog>
-  </el-container>
+  </div>
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import http from '../api'
-import { session, isAdmin } from '../store'
+import { session, isAdmin, ui, loadOverview } from '../store'
 
 const route = useRoute()
 const router = useRouter()
+const q = ref('')
+
+const workNav = computed(() => [
+  { to: '/', label: '概览', icon: 'Odometer' },
+  { to: '/repos', label: '仓库管理', icon: 'Grid', badge: ui.repoCount },
+  { to: '/accounts', label: 'SVN 账户', icon: 'User' },
+  { to: '/backups', label: '仓库备份', icon: 'RefreshLeft' },
+  { to: '/hooks', label: '钩子中心', icon: 'Connection' },
+])
+const sysNav = [
+  { to: '/certs', label: '证书管理', icon: 'Lock' },
+  { to: '/audit', label: '审计日志', icon: 'Document' },
+  { to: '/settings', label: '系统设置', icon: 'Setting' },
+]
+const allNav = computed(() => [...workNav.value, ...sysNav])
 const active = computed(() => {
   const p = route.path
   if (p.startsWith('/repos')) return '/repos'
   return p
 })
+const sectionPath = computed(() => active.value)
+const section = computed(() => allNav.value.find((n) => n.to === active.value)?.label || route.meta.title)
+watch(() => route.path, () => (ui.crumb = ''))
+
+const svnserve = computed(() => ui.services.find((s) => s.name === 'svnserve'))
+const svcOk = computed(() => ui.services.length > 0 && ui.services.every((s) => !s.enabled || s.running))
+const svcText = computed(() => {
+  const s = svnserve.value
+  if (!s) return '状态加载中'
+  return s.enabled ? `SVN · 端口 ${s.ports?.[0]?.port}` : 'svnserve 未启用'
+})
+
+function doSearch() {
+  router.push({ path: '/repos', query: q.value ? { q: q.value } : {} })
+}
+
+let timer
+onMounted(() => {
+  loadOverview()
+  timer = setInterval(loadOverview, 30000)
+})
+onBeforeUnmount(() => clearInterval(timer))
+
 const pwDlg = ref(false)
 const pw = reactive({ old_password: '', new_password: '' })
-
 async function onCmd(c) {
   if (c === 'logout') {
     await http.post('/auth/logout').catch(() => {})
@@ -81,38 +156,216 @@ async function savePw() {
 </script>
 
 <style scoped>
+.shell {
+  display: flex;
+  height: 100%;
+}
 .aside {
-  background: #1f2d3d;
+  width: 232px;
+  flex-shrink: 0;
+  background: #fff;
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  padding: 18px 12px 14px;
+  box-sizing: border-box;
 }
-.aside .el-menu {
-  border-right: none;
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 6px 18px;
 }
-.logo {
-  height: 56px;
-  line-height: 56px;
+.brand-name {
+  font-size: 20px;
+  font-weight: 800;
+}
+.brand-sub {
+  font-size: 11px;
+  color: var(--text-2);
+}
+.nav-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #8a97a5;
+  margin: 12px 6px 6px;
+}
+.nav-group::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 12px;
+  margin: 2px 0;
+  border-radius: 10px;
+  color: #34495e;
+  font-size: 14px;
+}
+.nav:hover {
+  background: #f1f6fa;
+}
+.nav.active {
+  background: linear-gradient(180deg, #14a0e6, #0a86cf);
   color: #fff;
   font-weight: 600;
-  font-size: 17px;
+  box-shadow: 0 6px 14px rgba(10, 143, 216, 0.3);
+}
+.badge {
+  margin-left: auto;
+  font-size: 11px;
+  min-width: 18px;
   text-align: center;
-  letter-spacing: 0.5px;
+  padding: 1px 6px;
+  border-radius: 9px;
+  background: #eef2f6;
+  color: var(--text-2);
+}
+.nav.active .badge {
+  background: rgba(255, 255, 255, 0.25);
+  color: #fff;
+}
+.svc-box {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #fafcfe;
+}
+.svc-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+.svc-sub {
+  font-size: 11px;
+  color: var(--text-2);
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.dot.ok {
+  background: #18b663;
+  box-shadow: 0 0 0 3px rgba(24, 182, 99, 0.15);
+}
+.dot.bad {
+  background: #e5484d;
+  box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.15);
+}
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: radial-gradient(1200px 400px at 60% -100px, #e3f1fb, transparent), #f4f8fb;
 }
 .header {
   display: flex;
   align-items: center;
-  background: #fff;
-  border-bottom: 1px solid #e6e6e6;
+  gap: 18px;
+  height: 64px;
+  padding: 0 28px;
+  flex-shrink: 0;
 }
-.title {
-  font-size: 16px;
-  font-weight: 500;
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 340px;
+  height: 36px;
+  padding: 0 6px 0 14px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  color: #8a97a5;
+  box-sizing: border-box;
+}
+.search input {
+  flex: 1;
+  border: none;
+  outline: none;
+  font-size: 13px;
+  background: transparent;
+  color: var(--text);
+}
+.search button {
+  border: 1px solid var(--line);
+  background: #f7f9fb;
+  border-radius: 12px;
+  font-size: 11px;
+  padding: 3px 10px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.crumb {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.crumb .sep {
+  margin: 0 6px;
+  color: #c0cad4;
+}
+.crumb .cur,
+.crumb .cur-link {
+  color: var(--text);
+  font-weight: 600;
 }
 .spacer {
   flex: 1;
 }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: #fff;
+  border: 1px solid var(--line);
+}
 .user {
-  cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+}
+.avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--brand-soft);
+  color: var(--brand-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 12px;
+}
+.content {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 32px 24px;
+}
+.footer {
+  display: flex;
+  font-size: 11px;
+  color: #8a97a5;
+  padding: 10px 32px;
+  border-top: 1px solid var(--line);
+  flex-shrink: 0;
 }
 </style>

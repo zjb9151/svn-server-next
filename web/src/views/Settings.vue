@@ -1,8 +1,10 @@
 <template>
-  <el-card v-if="cfg">
-    <el-tabs v-model="tab">
-      <el-tab-pane label="协议与服务" name="proto">
-        <el-form :model="cfg" label-width="170px" :disabled="!isAdmin" style="max-width: 760px">
+  <div v-if="cfg">
+    <PageHead title="系统设置" sub="配置 SVN 协议、服务、证书和监控告警。" />
+    <div class="panel tabs-panel">
+      <el-tabs v-model="tab" class="settings-tabs">
+        <el-tab-pane label="协议与服务" name="proto">
+          <el-form :model="cfg" label-width="170px" :disabled="!isAdmin" style="max-width: 760px">
           <el-divider content-position="left">svn:// 协议（svnserve）</el-divider>
           <el-form-item label="启用 svn://"><el-switch v-model="cfg.svnserve.enabled" /></el-form-item>
           <el-form-item label="监听地址"><el-input v-model="cfg.svnserve.listen_host" placeholder="0.0.0.0" /></el-form-item>
@@ -16,26 +18,36 @@
           <el-form-item label="HTTP 强制跳转 HTTPS"><el-switch v-model="cfg.apache.force_https" /></el-form-item>
           <el-form-item label="站点域名 (ServerName)"><el-input v-model="cfg.apache.server_name" /></el-form-item>
           <el-form-item label="访问路径前缀"><el-input v-model="cfg.apache.location_path" placeholder="/svn" /></el-form-item>
+          <el-form-item label="使用内置运行环境">
+            <el-switch v-model="cfg.svn.use_bundled" :disabled="!bundle" />
+            <span class="muted" style="margin-left: 8px">{{ bundle ? `内置 Subversion/Apache：${bundle.version}，开启后忽略下方程序路径与模块设置` : '当前程序未内置运行环境，使用下方配置的路径' }}</span>
+          </el-form-item>
           <el-form-item label="Apache 运行模式">
             <el-radio-group v-model="cfg.apache.mode">
               <el-radio value="managed">托管（由本程序启动独立 httpd 进程）</el-radio>
               <el-radio value="external">外部（生成 include 配置并调用重载命令）</el-radio>
             </el-radio-group>
           </el-form-item>
+          <template v-if="!usingBundle || cfg.apache.mode === 'external'">
           <el-form-item label="httpd 可执行文件"><el-input v-model="cfg.apache.binary" /></el-form-item>
           <el-form-item label="ServerRoot"><el-input v-model="cfg.apache.server_root" /></el-form-item>
+          </template>
           <template v-if="cfg.apache.mode === 'external'">
             <el-form-item label="Include 文件"><el-input v-model="cfg.apache.include_file" placeholder="/etc/apache2/conf-enabled/svn-server-next.conf" /></el-form-item>
             <el-form-item label="配置检测命令"><el-input v-model="testCmd" placeholder="apachectl -t" /></el-form-item>
             <el-form-item label="重载命令"><el-input v-model="reloadCmd" placeholder="systemctl reload apache2" /></el-form-item>
           </template>
-          <el-form-item label="Apache 模块">
+          <el-form-item v-if="!usingBundle || cfg.apache.mode === 'external'" label="Apache 模块">
             <el-input v-model="modules" type="textarea" :rows="5" class="mono" placeholder="每行：模块名 模块文件路径" />
           </el-form-item>
           <el-divider content-position="left">访问地址</el-divider>
           <el-form-item label="对外主机名"><el-input v-model="cfg.server.public_host" placeholder="用于生成检出地址，留空则自动识别" /></el-form-item>
           <el-form-item label="SVN Realm"><el-input v-model="cfg.svn.realm" /></el-form-item>
-          <el-form-item label="Subversion bin 目录"><el-input v-model="cfg.svn.bin_dir" placeholder="留空使用 PATH" /></el-form-item>
+          <el-form-item v-if="!usingBundle" label="Subversion bin 目录"><el-input v-model="cfg.svn.bin_dir" placeholder="留空使用 PATH" /></el-form-item>
+          <el-divider content-position="left">仓库存储目录（修改后需重启生效）</el-divider>
+          <el-form-item label="仓库存储目录"><el-input v-model="cfg.storage.repos_dir" placeholder="例如: D:\svn-repos" /></el-form-item>
+          <el-form-item label="备份目录"><el-input v-model="cfg.storage.backup_dir" placeholder="例如: D:\svn-backups" /></el-form-item>
+          <p class="muted" style="margin-top: 8px; font-size: 12px">仓库存储目录：所有 SVN 仓库数据的根目录。备份目录：自动备份文件的存储位置。修改后需重启服务。</p>
         </el-form>
       </el-tab-pane>
 
@@ -131,16 +143,17 @@
         <pre class="output mono" style="max-height: 70vh">{{ sysLogs.join('\n') || '(无日志)' }}</pre>
       </el-tab-pane>
     </el-tabs>
+    </div>
 
     <div v-if="isAdmin && ['proto', 'misc', 'log'].includes(tab)" style="margin-top: 16px">
       <el-button type="primary" :loading="saving" @click="save">保存并应用</el-button>
       <el-button @click="load">重置</el-button>
     </div>
-  </el-card>
+  </div>
 </template>
 
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { fmtTime } from '../api'
 import { isAdmin } from '../store'
@@ -148,6 +161,8 @@ import { isAdmin } from '../store'
 const tab = ref('proto')
 const cfg = ref(null)
 const configFile = ref('')
+const bundle = ref(null)
+const usingBundle = computed(() => !!bundle.value && !!cfg.value?.svn.use_bundled)
 const modules = ref('')
 const testCmd = ref('')
 const reloadCmd = ref('')
@@ -161,6 +176,7 @@ const logLines = ref(500)
 async function load() {
   const d = await http.get('/system/settings')
   cfg.value = d.config
+  bundle.value = d.bundle
   configFile.value = d.config_file
   modules.value = (d.config.apache.modules || []).map((m) => `${m.name} ${m.file}`).join('\n')
   testCmd.value = (d.config.apache.test_command || []).join(' ')
@@ -203,3 +219,53 @@ watch(tab, (t) => {
 })
 onMounted(load)
 </script>
+
+<style scoped>
+.tabs-panel {
+  padding: 0;
+  overflow: hidden;
+}
+.settings-tabs :deep(.el-tabs__header) {
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+  background: #fafbfc;
+  padding: 0 20px;
+}
+.settings-tabs :deep(.el-tabs__item) {
+  font-size: 13px;
+  color: var(--text-2);
+  height: 48px;
+}
+.settings-tabs :deep(.el-tabs__item.is-active) {
+  color: var(--brand);
+}
+.settings-tabs :deep(.el-tabs__active-bar) {
+  background: var(--brand);
+}
+.settings-tabs :deep(.el-tabs__content) {
+  padding: 20px;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.spacer {
+  flex: 1;
+}
+.output {
+  background: #f5f7fa;
+  border: 1px solid var(--line);
+  padding: 12px;
+  border-radius: var(--radius);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-2);
+  overflow-x: auto;
+}
+.muted {
+  color: var(--text-2);
+  font-size: 12px;
+}
+</style>

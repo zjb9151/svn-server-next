@@ -7,7 +7,9 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +29,7 @@ type repoView struct {
 	SvnURL   string `json:"svn_url"`
 	HTTPURL  string `json:"http_url"`
 	HTTPSURL string `json:"https_url"`
+	Size     int64  `json:"size"`
 	Error    string `json:"error,omitempty"`
 }
 
@@ -80,6 +83,7 @@ func (s *Server) listRepos(c *gin.Context) {
 		} else {
 			v.Error = err.Error()
 		}
+		v.Size = dirSize(r.Path)
 		s.repoURLs(c, &v)
 		out = append(out, v)
 	}
@@ -99,6 +103,20 @@ func (s *Server) repo(c *gin.Context) (*model.SvnRepo, bool) {
 	return r, true
 }
 
+// dirSize returns the total size of regular files under dir (best effort).
+func dirSize(dir string) int64 {
+	var n int64
+	filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if fi, err := d.Info(); err == nil {
+				n += fi.Size()
+			}
+		}
+		return nil
+	})
+	return n
+}
+
 func (s *Server) getRepo(c *gin.Context) {
 	r, okk := s.repo(c)
 	if !okk {
@@ -111,6 +129,7 @@ func (s *Server) getRepo(c *gin.Context) {
 		v.Error = err.Error()
 	}
 	v.UUID, _ = s.app.SVN.UUID(r.Path)
+	v.Size = dirSize(r.Path)
 	s.repoURLs(c, &v)
 	ok(c, v)
 }
@@ -135,6 +154,36 @@ func (s *Server) importRepos(c *gin.Context) {
 		return
 	}
 	ok(c, names)
+}
+
+func (s *Server) scanRepos(c *gin.Context) {
+	var in struct {
+		Dir string `json:"dir"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	result, err := s.app.ScanRepos(in.Dir, actor(c))
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	ok(c, result)
+}
+
+func (s *Server) importReposDetailed(c *gin.Context) {
+	var in struct {
+		Dir string `json:"dir"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	result, err := s.app.ImportReposDetailed(in.Dir, actor(c))
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	ok(c, result)
 }
 
 func (s *Server) updateRepo(c *gin.Context) {
@@ -392,14 +441,18 @@ func (s *Server) repoHeatmap(c *gin.Context) {
 	hours := make([]int, 24)
 	weekdays := make([]int, 7)
 	total := 0
+	author := c.Query("author")
 	for _, e := range entries {
 		t, err := time.Parse(time.RFC3339Nano, e.Date)
 		if err != nil || t.Before(from) {
 			continue
 		}
+		authors[e.Author]++
+		if author != "" && e.Author != author {
+			continue
+		}
 		t = t.Local()
 		perDay[t.Format("2006-01-02")]++
-		authors[e.Author]++
 		hours[t.Hour()]++
 		weekdays[int(t.Weekday())]++
 		total++

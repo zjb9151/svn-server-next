@@ -1,17 +1,19 @@
 <template>
   <div v-loading="!data">
     <template v-if="data">
-      <el-row :gutter="16" class="page-card">
-        <el-col :span="4" v-for="s in stats" :key="s.label">
-          <el-card shadow="hover">
-            <div class="stat-value" :style="{ color: s.color }">{{ s.value }}</div>
-            <div class="stat-label">{{ s.label }}</div>
-          </el-card>
-        </el-col>
-      </el-row>
+      <div class="stats">
+        <div v-for="s in stats" :key="s.label" class="panel stat">
+          <div>
+            <div class="stat-k">{{ s.label }}</div>
+            <div class="stat-v" :style="{ color: s.color }">{{ s.value }}</div>
+          </div>
+          <div class="icon-tile" :class="s.icon"><el-icon><component :is="s.icon" /></el-icon></div>
+        </div>
+      </div>
 
-      <el-card class="page-card" header="服务状态">
-        <el-table :data="data.services" size="small">
+      <div class="panel">
+        <div class="panel-title">服务状态</div>
+        <el-table :data="data.services" size="small" style="margin-top: 12px">
           <el-table-column label="服务" prop="name" width="120" />
           <el-table-column label="启用" width="80">
             <template #default="{ row }"><el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '是' : '否' }}</el-tag></template>
@@ -35,42 +37,44 @@
           </el-table-column>
           <el-table-column label="最近错误" prop="last_error" show-overflow-tooltip />
         </el-table>
-      </el-card>
+      </div>
 
-      <el-row :gutter="16">
-        <el-col :span="12">
-          <el-card header="未处理告警" class="page-card">
-            <el-empty v-if="!data.recent_alerts.length" description="暂无告警" :image-size="60" />
-            <div v-for="a in data.recent_alerts" :key="a.id" class="item">
-              <el-tag :type="a.level === 'error' ? 'danger' : 'warning'" size="small">{{ a.source }}</el-tag>
-              <span style="margin: 0 8px">{{ a.message }}</span>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-title">未处理告警</div>
+          <div v-if="!data.recent_alerts.length && !data.certs_attention.length" class="empty-box">暂无告警</div>
+          <template v-else>
+            <div v-for="a in data.recent_alerts" :key="a.id" class="alert-item">
+              <span class="chip" :class="a.level === 'error' ? 'danger' : ''">{{ a.source }}</span>
+              <span style="margin: 0 8px; flex: 1">{{ a.message }}</span>
               <span class="muted">{{ fmtTime(a.created_at) }}</span>
             </div>
-            <div v-if="data.certs_attention.length" style="margin-top: 8px">
-              <div v-for="c in data.certs_attention" :key="c.id" class="item">
-                <el-tag type="danger" size="small">证书</el-tag>
-                <span style="margin-left: 8px">{{ c.name }}（{{ certStatus[c.status] }}，到期 {{ fmtTime(c.not_after) }}）</span>
-              </div>
+            <div v-for="c in data.certs_attention" :key="c.id" class="alert-item">
+              <span class="chip danger">证书</span>
+              <span style="margin-left: 8px; flex: 1">{{ c.name }}（{{ certStatus[c.status] }}，到期 {{ fmtTime(c.not_after) }}）</span>
             </div>
-          </el-card>
-        </el-col>
-        <el-col :span="12">
-          <el-card header="最近操作" class="page-card">
-            <div v-for="l in data.recent_audit" :key="l.id" class="item">
+          </template>
+        </div>
+        <div class="panel">
+          <div class="panel-title">最近操作</div>
+          <div v-if="!data.recent_audit.length" class="empty-box">暂无操作记录</div>
+          <template v-else>
+            <div v-for="l in data.recent_audit" :key="l.id" class="audit-item">
               <span class="muted">{{ fmtTime(l.created_at) }}</span>
-              <span style="margin: 0 8px">{{ l.actor }}</span>
-              <el-tag size="small" :type="l.success ? '' : 'danger'">{{ l.category }}/{{ l.action }}</el-tag>
-              <span style="margin-left: 8px">{{ l.target }}</span>
+              <span style="margin: 0 12px">{{ l.actor }}</span>
+              <span class="chip" :class="l.success ? '' : 'danger'">{{ l.category }}/{{ l.action }}</span>
+              <span style="margin-left: auto; color: var(--text-2); font-size: 12px">{{ l.target }}</span>
             </div>
-          </el-card>
-        </el-col>
-      </el-row>
+          </template>
+        </div>
+      </div>
     </template>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { Folder, User, UserFilled, DocumentCopy, Warning, CircleCloseFilled } from '@element-plus/icons-vue'
 import http, { fmtTime } from '../api'
 
 const data = ref(null)
@@ -78,12 +82,12 @@ const certStatus = { expiring: '即将过期', expired: '已过期', error: '签
 const stats = computed(() => {
   const d = data.value
   return [
-    { label: '仓库', value: d.repos },
-    { label: 'SVN 账号', value: d.accounts },
-    { label: '分组', value: d.groups },
-    { label: '近 7 天成功备份', value: d.backups_7d },
-    { label: '近 7 天钩子失败', value: d.hook_failures_7d, color: d.hook_failures_7d ? '#e6a23c' : '' },
-    { label: '未处理告警', value: d.alerts, color: d.alerts ? '#f56c6c' : '' },
+    { label: '仓库', value: d.repos, icon: 'Folder', color: '' },
+    { label: 'SVN 账号', value: d.accounts, icon: 'User', color: '#18a35c' },
+    { label: '分组', value: d.groups, icon: 'UserFilled', color: '' },
+    { label: '近 7 天成功备份', value: d.backups_7d, icon: 'DocumentCopy', color: '' },
+    { label: '近 7 天钩子失败', value: d.hook_failures_7d, icon: 'Warning', color: d.hook_failures_7d ? '#d39b00' : '' },
+    { label: '未处理告警', value: d.alerts, icon: 'CircleCloseFilled', color: d.alerts ? '#f56c6c' : '' },
   ]
 })
 async function load() {
@@ -98,9 +102,66 @@ onBeforeUnmount(() => clearInterval(timer))
 </script>
 
 <style scoped>
-.item {
-  padding: 6px 0;
-  border-bottom: 1px dashed #ebeef5;
-  font-size: 13px;
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.stat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 22px 24px;
+}
+.stat-k {
+  font-size: 12px;
+  color: var(--text-2);
+  margin-bottom: 8px;
+}
+.stat-v {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--text);
+}
+.icon-tile {
+  background: #e3f2fc;
+  color: var(--brand);
+}
+.icon-tile.green {
+  background: #e6f8ee;
+  color: #18a35c;
+}
+.icon-tile.yellow {
+  background: #fff6dc;
+  color: #d39b00;
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+}
+.alert-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.alert-item:last-child {
+  border-bottom: none;
+}
+.audit-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.audit-item:last-child {
+  border-bottom: none;
 }
 </style>

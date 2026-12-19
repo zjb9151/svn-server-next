@@ -11,6 +11,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/zjb9151/svn-server-next/internal/bundle"
 	"github.com/zjb9151/svn-server-next/internal/config"
 	"github.com/zjb9151/svn-server-next/internal/model"
 	"github.com/zjb9151/svn-server-next/internal/secret"
@@ -31,7 +32,35 @@ type App struct {
 
 	// Services is set by the server (service manager); nil inside hook-runner.
 	Services ServiceController
+
+	// Bundle is the Subversion/Apache runtime embedded in the binary; nil when the build has none.
+	Bundle *bundle.Runtime
 }
+
+// UsingBundle reports whether the embedded runtime is active for the given configuration.
+func (a *App) UsingBundle(cfg config.Config) bool { return a.Bundle != nil && cfg.SVN.UseBundled }
+
+// SVNBinDir returns the Subversion directory that should be used for the given configuration.
+func (a *App) SVNBinDir(cfg config.Config) string {
+	if a.UsingBundle(cfg) {
+		return a.Bundle.SVNBin
+	}
+	return cfg.SVN.BinDir
+}
+
+// ApacheConfig returns the Apache settings with bundled program paths filled in (managed mode only).
+func (a *App) ApacheConfig(cfg config.Config) config.ApacheConfig {
+	ac := cfg.Apache
+	if a.UsingBundle(cfg) && ac.Mode == "managed" {
+		ac.Binary = a.Bundle.ApacheBinary
+		ac.ServerRoot = a.Bundle.ApacheRoot
+		ac.Modules = a.Bundle.Modules
+	}
+	return ac
+}
+
+// RefreshSVN points the svn client at the directory selected by the current configuration.
+func (a *App) RefreshSVN() { a.SVN.BinDir = a.SVNBinDir(a.Cfg.Get()) }
 
 // ServiceController is implemented by the service manager.
 type ServiceController interface {

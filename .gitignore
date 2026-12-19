@@ -1,0 +1,27 @@
+.dev/
+build/
+/dist/
+internal/bundle/assets/*.zip
+
+# Binary and executable files
+*.exe
+*.exe~
+*-linux-amd64
+*-linux-arm64
+release/
+svn-server-next.exe
+svn-server-next-linux-amd64
+svn-server-next-linux-arm64
+
+# Data directories (runtime, logs, repos, config)
+data/
+runtime/
+third_party/
+
+# Node modules
+web/node_modules/
+
+# Backup and temp files
+*.log
+resetpw_tmp/
+tmp_reset_pw.go

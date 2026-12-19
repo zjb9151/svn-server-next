@@ -244,6 +244,33 @@ type SslCert struct {
 
 func (SslCert) TableName() string { return "ssl_cert" }
 
+type AcmeAccount struct {
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	Email        string    `gorm:"size:128;uniqueIndex;not null" json:"email"`
+	CAType       string    `gorm:"size:64;not null;default:Let's Encrypt" json:"ca_type"` // Let's Encrypt | ZeroSSL | custom
+	KeyType      string    `gorm:"size:32;not null;default:RSA2048" json:"key_type"`
+	DirectoryURL string    `gorm:"size:512" json:"directory_url"`
+	PrivateKey   string    `gorm:"type:text" json:"private_key"` // encrypted PEM
+	Registration string    `gorm:"type:text" json:"registration"` // serialized registration resource
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+func (AcmeAccount) TableName() string { return "acme_account" }
+
+type DnsAccount struct {
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	Name         string    `gorm:"size:128;uniqueIndex;not null" json:"name"`
+	ProviderType string    `gorm:"size:64;not null" json:"provider_type"` // 阿里云 | 腾讯云 | Cloudflare 等
+	AccessKey    string    `gorm:"size:512" json:"access_key"`            // encrypted
+	SecretKey    string    `gorm:"size:512" json:"secret_key"`            // encrypted
+	Config       string    `gorm:"type:text" json:"config"`               // 其他配置 JSON
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+func (DnsAccount) TableName() string { return "dns_account" }
+
 type SysAuditLog struct {
 	ID        uint      `gorm:"primaryKey" json:"id"`
 	Actor     string    `gorm:"size:64;index" json:"actor"`
@@ -275,6 +302,6 @@ func All() []any {
 	return []any{
 		&SysUser{}, &SysSession{}, &SvnAccount{}, &SvnGroup{}, &SvnRepo{}, &SvnRepoPermission{},
 		&SvnRepoHook{}, &SvnHookHistory{}, &SvnHookRunLog{}, &HookTemplate{}, &SvnSecret{},
-		&SvnBackupTask{}, &SvnBackupRecord{}, &SslCert{}, &SysAuditLog{}, &SysAlert{},
+		&SvnBackupTask{}, &SvnBackupRecord{}, &SslCert{}, &AcmeAccount{}, &DnsAccount{}, &SysAuditLog{}, &SysAlert{},
 	}
 }

@@ -101,32 +101,67 @@ func (a *App) CreateRepo(in RepoInput, act Actor) (*model.SvnRepo, error) {
 	return r, a.SyncAccess()
 }
 
-// ImportRepos registers existing native repositories found in repos_dir that are not yet managed.
-func (a *App) ImportRepos(act Actor) ([]string, error) {
-	dir := a.Cfg.Get().Storage.ReposDir
+// ScanResult holds the result of scanning repositories.
+type ScanResult struct {
+	Found    []ScanRepo `json:"found"`     // repositories found on disk
+	Imported []string   `json:"imported"`  // successfully imported
+	Existing []string   `json:"existing"`  // already registered
+	Failed   []ScanError `json:"failed"`    // import failed
+}
+
+type ScanRepo struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+type ScanError struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// ScanRepos scans a directory for native repositories.
+func (a *App) ScanRepos(dir string, act Actor) (*ScanResult, error) {
+	if dir == "" {
+		dir = a.Cfg.Get().Storage.ReposDir
+	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return []string{}, nil
-		}
 		return nil, err
 	}
-	imported := []string{}
+	result := &ScanResult{Found: []ScanRepo{}, Imported: []string{}, Existing: []string{}, Failed: []ScanError{}}
 	for _, e := range ents {
-		if !e.IsDir() || validName("仓库", e.Name()) != nil {
+		if !e.IsDir() {
 			continue
 		}
-		path := filepath.Join(dir, e.Name())
+		name := e.Name()
+		path := filepath.Join(dir, name)
+		// Check if it's a valid SVN repo
 		if _, err := os.Stat(filepath.Join(path, "format")); err != nil {
 			continue
 		}
-		if _, err := a.GetRepoByName(e.Name()); err == nil {
+		result.Found = append(result.Found, ScanRepo{Name: name, Path: path})
+	}
+	return result, nil
+}
+
+// ImportRepos registers existing native repositories found in repos_dir that are not yet managed.
+func (a *App) ImportRepos(act Actor) ([]string, error) {
+	result, err := a.ScanRepos("", act)
+	if err != nil {
+		return nil, err
+	}
+	imported := []string{}
+	for _, repo := range result.Found {
+		if err := validName("仓库", repo.Name); err != nil {
 			continue
 		}
-		if _, err := a.SVN.Youngest(path); err != nil {
+		if _, err := a.GetRepoByName(repo.Name); err == nil {
 			continue
 		}
-		r := &model.SvnRepo{Name: e.Name(), Path: path, Enabled: true, SvnEnabled: true, HTTPEnabled: true,
+		if _, err := a.SVN.Youngest(repo.Path); err != nil {
+			continue
+		}
+		r := &model.SvnRepo{Name: repo.Name, Path: repo.Path, Enabled: true, SvnEnabled: true, HTTPEnabled: true,
 			AllowRevpropChange: a.Cfg.Get().Hooks.DefaultAllowRevpropChange}
 		if err := a.DB.Create(r).Error; err != nil {
 			return imported, err
@@ -134,11 +169,56 @@ func (a *App) ImportRepos(act Actor) ([]string, error) {
 		if err := a.InstallHookEntries(r); err != nil {
 			return imported, err
 		}
-		a.Chown(path, true)
-		imported = append(imported, e.Name())
-		a.Audit(act, "repo", "import", e.Name(), "", true)
+		a.Chown(repo.Path, true)
+		imported = append(imported, repo.Name)
+		a.Audit(act, "repo", "import", repo.Name, "", true)
 	}
 	return imported, a.SyncAccess()
+}
+
+// ImportReposDetailed scans and imports repositories with detailed results.
+func (a *App) ImportReposDetailed(dir string, act Actor) (*ScanResult, error) {
+	if dir == "" {
+		dir = a.Cfg.Get().Storage.ReposDir
+	}
+	result, err := a.ScanRepos(dir, act)
+	if err != nil {
+		return nil, err
+	}
+	for _, repo := range result.Found {
+		// Validate name
+		if err := validName("仓库", repo.Name); err != nil {
+			result.Failed = append(result.Failed, ScanError{Name: repo.Name, Reason: "无效的仓库名称"})
+			continue
+		}
+		// Check if already exists
+		if _, err := a.GetRepoByName(repo.Name); err == nil {
+			result.Existing = append(result.Existing, repo.Name)
+			continue
+		}
+		// Check if valid SVN repo
+		if _, err := a.SVN.Youngest(repo.Path); err != nil {
+			result.Failed = append(result.Failed, ScanError{Name: repo.Name, Reason: "无效的 SVN 仓库"})
+			continue
+		}
+		// Create record
+		r := &model.SvnRepo{Name: repo.Name, Path: repo.Path, Enabled: true, SvnEnabled: true, HTTPEnabled: true,
+			AllowRevpropChange: a.Cfg.Get().Hooks.DefaultAllowRevpropChange}
+		if err := a.DB.Create(r).Error; err != nil {
+			result.Failed = append(result.Failed, ScanError{Name: repo.Name, Reason: "数据库错误: " + err.Error()})
+			continue
+		}
+		if err := a.InstallHookEntries(r); err != nil {
+			result.Failed = append(result.Failed, ScanError{Name: repo.Name, Reason: "钩子安装失败: " + err.Error()})
+			a.DB.Delete(r)
+			continue
+		}
+		a.Chown(repo.Path, true)
+		result.Imported = append(result.Imported, repo.Name)
+		a.Audit(act, "repo", "import", repo.Name, "", true)
+	}
+	a.SyncAccess()
+	return result, nil
 }
 
 type RepoUpdate struct {

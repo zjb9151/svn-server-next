@@ -1,87 +1,104 @@
 <template>
-  <el-card>
-    <el-tabs v-model="tab">
-      <el-tab-pane label="SVN 账号" name="accounts">
-        <div class="toolbar">
-          <el-input v-model="keyword" placeholder="搜索用户名/姓名/邮箱" clearable style="width: 240px" prefix-icon="Search" @change="loadAccounts" />
-          <span class="spacer" />
-          <el-button v-if="isAdmin" type="primary" icon="Plus" @click="openAcc()">新增账号</el-button>
-        </div>
-        <el-table :data="accounts">
-          <el-table-column label="用户名" prop="username" width="140" />
-          <el-table-column label="姓名" prop="full_name" width="120" />
-          <el-table-column label="邮箱" prop="email" min-width="160" />
-          <el-table-column label="分组" min-width="160">
-            <template #default="{ row }"><el-tag v-for="g in row.groups" :key="g.id" size="small" style="margin-right: 4px">{{ g.name }}</el-tag></template>
-          </el-table-column>
-          <el-table-column label="状态" width="80">
-            <template #default="{ row }"><el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '启用' : '禁用' }}</el-tag></template>
-          </el-table-column>
-          <el-table-column label="密码修改时间" width="160"><template #default="{ row }">{{ fmtTime(row.password_at) }}</template></el-table-column>
-          <el-table-column label="备注" prop="remark" show-overflow-tooltip />
-          <el-table-column label="操作" width="170" v-if="isAdmin">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="openAcc(row)">编辑</el-button>
-              <el-button link type="primary" @click="toggleAcc(row)">{{ row.enabled ? '禁用' : '启用' }}</el-button>
-              <el-button link type="danger" @click="removeAcc(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-tab-pane>
+  <div>
+    <PageHead title="SVN 账户" sub="管理用于 SVN 客户端连接和提交的独立账户。">
+      <el-button v-if="isAdmin" type="primary" icon="Plus" @click="openAcc()">新建账户</el-button>
+    </PageHead>
 
-      <el-tab-pane label="分组" name="groups">
-        <div class="toolbar">
-          <span class="spacer" />
-          <template v-if="isAdmin">
-            <el-button @click="openBatch">批量授权</el-button>
-            <el-button type="primary" icon="Plus" @click="openGroup()">新增分组</el-button>
+    <div class="notice panel">
+      <el-icon style="color: var(--brand); margin-right: 8px"><InfoFilled /></el-icon>
+      SVN 账户用于客户端检出、更新和提交，与 Web 管理员账户独立。创建账户和用户组后，再在仓库的「访问权限」中授予读取或读写权限。
+    </div>
+
+    <div class="section-title">
+      <h3>客户端账户</h3>
+      <span class="count-pill">{{ accounts.length }} 个账户</span>
+      <span class="spacer" />
+      <el-input v-model="keyword" size="small" placeholder="搜索用户名/姓名/邮箱" clearable style="width: 220px" prefix-icon="Search" @change="loadAccounts" />
+      <el-button v-if="isAdmin" link type="primary" size="small" @click="openBatch">按仓库批量授权</el-button>
+    </div>
+    <div class="panel" style="padding: 0; overflow: hidden">
+      <el-table :data="accounts">
+        <el-table-column label="账户名称" min-width="200">
+          <template #default="{ row }">
+            <div class="who">
+              <span class="avatar">{{ row.username[0].toUpperCase() }}</span>
+              <div>
+                <b>{{ row.username }}</b>
+                <div v-if="row.full_name || row.email" class="muted">{{ [row.full_name, row.email].filter(Boolean).join(' · ') }}</div>
+              </div>
+            </div>
           </template>
-        </div>
-        <el-table :data="groups">
-          <el-table-column label="分组名" prop="name" width="160" />
-          <el-table-column label="描述" prop="description" min-width="160" />
-          <el-table-column label="成员" min-width="260">
-            <template #default="{ row }"><el-tag v-for="m in row.members" :key="m.id" size="small" type="info" style="margin-right: 4px">{{ m.username }}</el-tag></template>
-          </el-table-column>
-          <el-table-column label="操作" width="130" v-if="isAdmin">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="openGroup(row)">编辑</el-button>
-              <el-button link type="danger" @click="removeGroup(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-tab-pane>
+        </el-table-column>
+        <el-table-column label="账户类型" width="130"><template #default><span class="chip brand">SVN 客户端</span></template></el-table-column>
+        <el-table-column label="用户组" min-width="160">
+          <template #default="{ row }">
+            <span v-for="g in row.groups" :key="g.id" class="chip" style="margin-right: 4px">@{{ g.name }}</span>
+            <span v-if="!row.groups?.length" class="muted">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }"><span class="chip" :class="row.enabled ? 'ok' : ''">{{ row.enabled ? '已启用' : '已停用' }}</span></template>
+        </el-table-column>
+        <el-table-column label="密码修改时间" width="170"><template #default="{ row }">{{ fmtTime(row.password_at) }}</template></el-table-column>
+        <el-table-column label="操作" width="230" align="right" v-if="isAdmin">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openAcc(row, true)">修改密码</el-button>
+            <el-button link type="primary" @click="openAcc(row)">编辑</el-button>
+            <el-button link type="primary" @click="toggleAcc(row)">{{ row.enabled ? '停用' : '启用' }}</el-button>
+            <el-button link type="danger" @click="removeAcc(row)">删除账户</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
 
-      <el-tab-pane label="平台管理员" name="admins" v-if="isAdmin" lazy>
-        <div class="toolbar">
-          <span class="muted">Web 管理平台登录账号（与 SVN 账号相互独立）。只读角色仅能查看。</span>
-          <span class="spacer" />
-          <el-button type="primary" icon="Plus" @click="openAdmin()">新增管理员</el-button>
+    <div class="panel">
+      <div class="panel-title">用户组</div>
+      <div class="panel-sub">用户组在所有仓库共享。将 SVN 账户加入用户组，便于在各仓库中统一授权。</div>
+      <el-button v-if="isAdmin" size="small" icon="Plus" @click="openGroup()">新建用户组</el-button>
+      <div v-if="!groups.length" class="empty-box" style="margin-top: 12px">还没有用户组。创建用户组后，可以为一组账户在多个仓库中统一授权。</div>
+      <div v-for="g in groups" :key="g.id" class="grp">
+        <div class="grp-main">
+          <b>@{{ g.name }}</b>
+          <span v-if="g.description" class="muted" style="margin-left: 8px">{{ g.description }}</span>
+          <div class="members">
+            <span v-for="m in g.members" :key="m.id" class="chip">{{ m.username }}</span>
+            <span v-if="!g.members?.length" class="muted">暂无成员</span>
+          </div>
         </div>
-        <el-table :data="admins">
-          <el-table-column label="用户名" prop="username" width="160" />
-          <el-table-column label="角色" width="100"><template #default="{ row }">{{ row.role === 'admin' ? '管理员' : '只读' }}</template></el-table-column>
-          <el-table-column label="状态" width="80"><template #default="{ row }">{{ row.enabled ? '启用' : '禁用' }}</template></el-table-column>
-          <el-table-column label="最后登录" min-width="200">
-            <template #default="{ row }">{{ fmtTime(row.last_login_at) }} {{ row.last_login_ip }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="130">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="openAdmin(row)">编辑</el-button>
-              <el-button link type="danger" @click="removeAdmin(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-tab-pane>
-    </el-tabs>
-  </el-card>
+        <template v-if="isAdmin">
+          <el-button link type="primary" @click="openGroup(g)">编辑</el-button>
+          <el-button link type="danger" @click="removeGroup(g)">删除</el-button>
+        </template>
+      </div>
+    </div>
 
-  <el-dialog v-model="accDlg" :title="acc.id ? '编辑账号' : '新增账号'" width="500px">
+    <div v-if="isAdmin" class="panel">
+      <div class="panel-title">Web 管理员</div>
+      <div class="panel-sub">登录本管理平台的账户，与 SVN 账户相互独立。只读角色仅能查看。</div>
+      <el-button size="small" icon="Plus" @click="openAdmin()">新建管理员</el-button>
+      <el-table :data="admins" size="small" style="margin-top: 12px">
+        <el-table-column label="用户名" prop="username" width="160" />
+        <el-table-column label="角色" width="100"><template #default="{ row }">{{ row.role === 'admin' ? '管理员' : '只读' }}</template></el-table-column>
+        <el-table-column label="状态" width="90"><template #default="{ row }"><span class="chip" :class="row.enabled ? 'ok' : ''">{{ row.enabled ? '已启用' : '已停用' }}</span></template></el-table-column>
+        <el-table-column label="最后登录" min-width="200">
+          <template #default="{ row }">{{ fmtTime(row.last_login_at) }} {{ row.last_login_ip }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="130" align="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openAdmin(row)">编辑</el-button>
+            <el-button link type="danger" @click="removeAdmin(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+  <el-dialog v-model="accDlg" :title="acc.pwOnly ? `修改密码 · ${acc.username}` : acc.id ? '编辑账户' : '新建账户'" width="500px">
     <el-form :model="acc" label-width="80px">
-      <el-form-item label="用户名"><el-input v-model="acc.username" :disabled="!!acc.id" /></el-form-item>
-      <el-form-item label="密码">
-        <el-input v-model="acc.password" type="password" show-password :placeholder="acc.id ? '留空则不修改' : '至少 8 位'" />
+      <el-form-item v-if="!acc.pwOnly" label="用户名"><el-input v-model="acc.username" :disabled="!!acc.id" /></el-form-item>
+      <el-form-item :label="acc.pwOnly ? '新密码' : '密码'">
+        <el-input v-model="acc.password" type="password" show-password :placeholder="acc.pwOnly ? '至少 8 位' : acc.id ? '留空则不修改' : '至少 8 位'" />
       </el-form-item>
+      <template v-if="!acc.pwOnly">
       <el-form-item label="姓名"><el-input v-model="acc.full_name" /></el-form-item>
       <el-form-item label="邮箱"><el-input v-model="acc.email" /></el-form-item>
       <el-form-item label="分组">
@@ -91,6 +108,7 @@
       </el-form-item>
       <el-form-item label="启用"><el-switch v-model="acc.enabled" /></el-form-item>
       <el-form-item label="备注"><el-input v-model="acc.remark" /></el-form-item>
+      </template>
     </el-form>
     <template #footer>
       <el-button @click="accDlg = false">取消</el-button>
@@ -149,15 +167,17 @@
       <el-button type="primary" @click="saveAdmin">保存</el-button>
     </template>
   </el-dialog>
+  </div>
 </template>
 
 <script setup>
-import { onMounted, reactive, ref, watch } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { InfoFilled } from '@element-plus/icons-vue'
 import http, { fmtTime } from '../api'
 import { isAdmin } from '../store'
+import PageHead from '../components/PageHead.vue'
 
-const tab = ref('accounts')
 const keyword = ref('')
 const accounts = ref([])
 const groups = ref([])
@@ -176,13 +196,14 @@ const loadAccounts = async () => (accounts.value = await http.get('/accounts', {
 const loadGroups = async () => (groups.value = await http.get('/groups'))
 const loadAdmins = async () => (admins.value = await http.get('/admins'))
 
-function openAcc(row) {
+function openAcc(row, pwOnly = false) {
   Object.assign(acc, row
-    ? { id: row.id, username: row.username, password: '', full_name: row.full_name, email: row.email, remark: row.remark, enabled: row.enabled, group_ids: row.groups.map((g) => g.id) }
-    : { id: 0, username: '', password: '', full_name: '', email: '', remark: '', enabled: true, group_ids: [] })
+    ? { id: row.id, username: row.username, password: '', full_name: row.full_name, email: row.email, remark: row.remark, enabled: row.enabled, group_ids: row.groups.map((g) => g.id), pwOnly }
+    : { pwOnly: false, id: 0, username: '', password: '', full_name: '', email: '', remark: '', enabled: true, group_ids: [] })
   accDlg.value = true
 }
 async function saveAcc() {
+  if (acc.pwOnly && !acc.password) return ElMessage.warning('请输入新密码')
   if (acc.id) await http.put(`/accounts/${acc.id}`, acc)
   else await http.post('/accounts', acc)
   ElMessage.success('已保存，svn:// 与 http(s) 同步生效')
@@ -246,9 +267,98 @@ async function removeAdmin(row) {
   await http.delete(`/admins/${row.id}`)
   loadAdmins()
 }
-watch(tab, (t) => t === 'admins' && loadAdmins())
 onMounted(() => {
   loadAccounts()
   loadGroups()
+  if (isAdmin.value) loadAdmins()
 })
 </script>
+
+<style scoped>
+.notice {
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-2);
+  color: var(--text);
+  border-radius: var(--radius);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.spacer {
+  flex: 1;
+}
+.who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--brand-soft);
+  color: var(--brand-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.who b {
+  color: var(--text);
+  font-weight: 600;
+}
+.grp {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.grp:first-of-type {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.grp:last-of-type {
+  border-bottom: none;
+}
+.grp-main {
+  flex: 1;
+}
+.grp-main b {
+  font-weight: 700;
+  color: var(--text);
+}
+.members {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.members .chip {
+  font-size: 12px;
+}
+.muted {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.panel-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+.panel-sub {
+  font-size: 12px;
+  color: var(--text-2);
+  margin-bottom: 12px;
+}
+.empty-box {
+  padding: 32px;
+  text-align: center;
+  color: var(--text-2);
+  font-size: 12px;
+}
+</style>

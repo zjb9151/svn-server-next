@@ -81,7 +81,10 @@ func (m *Manager) managedConf(cfg config.Config, site string) string {
 		fmt.Fprintf(&b, "ServerRoot %s\n", q(cfg.Apache.ServerRoot))
 	}
 	run := m.runDir()
-	fmt.Fprintf(&b, "PidFile %s\nDefaultRuntimeDir %s\nMutex file:%s default\n", q(filepath.Join(run, "httpd.pid")), q(run), filepath.ToSlash(run))
+	fmt.Fprintf(&b, "PidFile %s\nDefaultRuntimeDir %s\n", q(filepath.Join(run, "httpd.pid")), q(run))
+	if runtime.GOOS != "windows" { // Windows httpd only supports the default mutex mechanism
+		fmt.Fprintf(&b, "Mutex file:%s default\n", filepath.ToSlash(run))
+	}
 	for _, mod := range cfg.Apache.Modules {
 		fmt.Fprintf(&b, "LoadModule %s %s\n", mod.Name, q(mod.File))
 	}
@@ -169,6 +172,7 @@ func (m *Manager) stopApache() {
 // An invalid new configuration is rolled back to the previous file so the running service is not broken.
 func (m *Manager) applyApache() error {
 	cfg := m.app.Cfg.Get()
+	cfg.Apache = m.app.ApacheConfig(cfg)
 	m.apacheErr = ""
 	certFile, keyFile := m.certPaths(cfg)
 	if cfg.Apache.HTTPSEnabled && certFile == "" {
@@ -199,9 +203,17 @@ func (m *Manager) applyApache() error {
 	if err := m.app.WriteFile(path, []byte(conf), 0o644); err != nil {
 		return err
 	}
+	if _, err := exec.LookPath(cfg.Apache.Binary); err != nil {
+		m.apacheErr = fmt.Sprintf("未找到 Apache 程序 %q，请安装 Apache（含 mod_dav_svn）并在设置中配置 Apache 程序路径和模块，或关闭 HTTP/HTTPS 协议", cfg.Apache.Binary)
+		m.app.Alert("error", "apache", m.apacheErr)
+		return fmt.Errorf("%s", m.apacheErr)
+	}
 	if out, err := runCmd(30*time.Second, cfg.Apache.Binary, "-t", "-f", path); err != nil {
 		if len(old) > 0 {
 			_ = os.WriteFile(path, old, 0o644)
+		}
+		if out == "" {
+			out = err.Error()
 		}
 		m.apacheErr = "Apache 配置校验失败，已回滚: " + out
 		m.app.Alert("error", "apache", m.apacheErr)
@@ -282,6 +294,9 @@ func (m *Manager) applyExternal(cfg config.Config, enabled bool, certFile, keyFi
 	}
 	if out, err := runCmd(30*time.Second, cfg.Apache.TestCommand...); err != nil {
 		_ = os.WriteFile(cfg.Apache.IncludeFile, old, 0o644)
+		if out == "" {
+			out = err.Error()
+		}
 		m.apacheErr = "Apache 配置校验失败，已回滚: " + out
 		m.app.Alert("error", "apache", m.apacheErr)
 		return fmt.Errorf("%s", m.apacheErr)

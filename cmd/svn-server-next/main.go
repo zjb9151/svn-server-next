@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/zjb9151/svn-server-next/internal/api"
+	"github.com/zjb9151/svn-server-next/internal/bundle"
 	"github.com/zjb9151/svn-server-next/internal/config"
 	"github.com/zjb9151/svn-server-next/internal/core"
 	"github.com/zjb9151/svn-server-next/internal/logx"
@@ -91,7 +92,18 @@ func openApp(cfgPath string, server bool) (*core.App, error) {
 	if err != nil {
 		return nil, err
 	}
-	return core.New(store, db, box, exePath()), nil
+	app := core.New(store, db, box, exePath())
+	// The server extracts the embedded runtime; hook-runner and CLI commands reuse the extracted copy.
+	rt, err := bundle.Prepare(cfg.Storage.DataDir, server)
+	if err != nil {
+		if server {
+			return nil, err
+		}
+	} else if rt != nil {
+		app.Bundle = rt
+		app.RefreshSVN()
+	}
+	return app, nil
 }
 
 func serve(cfgPath string) error {
@@ -119,11 +131,14 @@ func serve(cfgPath string) error {
 	if err := app.SeedTemplates(); err != nil {
 		slog.Warn("初始化钩子模板失败", "err", err)
 	}
+	if app.Bundle != nil {
+		slog.Info("内置运行环境", "version", app.Bundle.Version, "dir", app.Bundle.Root, "enabled", cfg.SVN.UseBundled)
+	}
 	if v, err := app.SVN.Version(); err != nil {
 		slog.Warn("未检测到 Subversion 命令行工具，仓库相关功能不可用", "err", err)
 		app.Alert("error", "subversion", "未检测到 svnadmin/svnlook，请安装 Subversion 或配置 svn.bin_dir")
 	} else {
-		slog.Info("Subversion", "version", v)
+		slog.Info("Subversion", "version", v, "bin", app.SVN.Bin("svnadmin"))
 		app.ResolveAlerts("subversion")
 		refreshHookEntries(app)
 	}
@@ -306,6 +321,7 @@ func resetAdmin(args []string) int {
 	fs := flag.NewFlagSet("reset-admin", flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfigPath(), "配置文件路径")
 	user := fs.String("user", "admin", "管理员用户名")
+	pwFlag := fs.String("password", "", "指定新密码（为空则自动生成）")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -314,8 +330,15 @@ func resetAdmin(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	pw := randomPassword()
-	hash, _ := core.HashPassword(pw)
+	pw := *pwFlag
+	if pw == "" {
+		pw = randomPassword()
+	}
+	hash, err := core.HashPassword(pw)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "密码哈希失败:", err)
+		return 1
+	}
 	var u model.SysUser
 	if app.DB.Where("username = ?", *user).First(&u).Error != nil {
 		u = model.SysUser{Username: *user, Role: "admin"}

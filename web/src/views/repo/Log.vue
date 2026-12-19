@@ -1,21 +1,32 @@
 <template>
   <div>
-    <div class="toolbar">
-      <el-date-picker v-model="range" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" style="width: 260px" />
-      <el-input v-model="author" placeholder="提交人" clearable style="width: 140px" />
-      <el-input v-model="search" placeholder="搜索备注/路径" clearable style="width: 200px" />
-      <el-select v-model="limit" style="width: 110px">
-        <el-option v-for="n in [50, 100, 200, 500]" :key="n" :value="n" :label="`最近 ${n} 条`" />
-      </el-select>
-      <el-button type="primary" @click="load">查询</el-button>
+    <div class="panel">
+      <div class="filter-title"><span class="panel-title">筛选提交</span><span class="muted">按作者、日期或备注查找提交记录</span></div>
+      <div class="filters">
+        <label>提交作者<el-input v-model="author" placeholder="输入作者名称" clearable @keyup.enter="load" /></label>
+        <label>开始日期<el-date-picker v-model="from" type="date" value-format="YYYY-MM-DD" placeholder="年/月/日" style="width: 100%" /></label>
+        <label>结束日期<el-date-picker v-model="to" type="date" value-format="YYYY-MM-DD" placeholder="年/月/日" style="width: 100%" /></label>
+        <label>备注 / 路径<el-input v-model="search" placeholder="关键字" clearable @keyup.enter="load" /></label>
+        <label class="narrow">条数
+          <el-select v-model="limit">
+            <el-option v-for="n in [50, 100, 200, 500]" :key="n" :value="n" :label="`最近 ${n} 条`" />
+          </el-select>
+        </label>
+        <div class="btns">
+          <el-button type="primary" @click="load">搜索</el-button>
+          <el-button @click="reset">重置</el-button>
+        </div>
+      </div>
     </div>
-    <el-table :data="list" v-loading="loading" @row-click="openRev" style="cursor: pointer">
-      <el-table-column label="版本" width="90"><template #default="{ row }">r{{ row.revision }}</template></el-table-column>
-      <el-table-column label="提交人" prop="author" width="130" />
-      <el-table-column label="时间" width="170"><template #default="{ row }">{{ fmtTime(row.date) }}</template></el-table-column>
-      <el-table-column label="提交备注" prop="msg" show-overflow-tooltip />
-      <el-table-column label="变更文件" width="100"><template #default="{ row }">{{ row.paths?.length || 0 }}</template></el-table-column>
-    </el-table>
+    <div class="panel" style="padding: 0; overflow: hidden">
+      <el-table :data="list" v-loading="loading" @row-click="openRev" style="cursor: pointer">
+        <el-table-column label="版本" width="110"><template #default="{ row }"><span class="chip brand mono">r{{ row.revision }}</span></template></el-table-column>
+        <el-table-column label="提交人" width="180"><template #default="{ row }"><b>{{ row.author }}</b></template></el-table-column>
+        <el-table-column label="时间" width="200"><template #default="{ row }">{{ fmtTime(row.date) }}</template></el-table-column>
+        <el-table-column label="提交说明" prop="msg" show-overflow-tooltip />
+        <el-table-column label="变更文件" width="100"><template #default="{ row }">{{ row.paths?.length || 0 }}</template></el-table-column>
+      </el-table>
+    </div>
 
     <el-drawer v-model="drawer" :title="`r${detail?.log.revision} 变更详情`" size="65%">
       <template v-if="detail">
@@ -45,7 +56,8 @@ import http, { fmtTime } from '../../api'
 const props = defineProps({ repo: Object })
 const list = ref([])
 const loading = ref(false)
-const range = ref(null)
+const from = ref(null)
+const to = ref(null)
 const author = ref('')
 const search = ref('')
 const limit = ref(50)
@@ -57,11 +69,16 @@ async function load() {
   loading.value = true
   try {
     list.value = await http.get(`/repos/${props.repo.id}/log`, {
-      params: { limit: limit.value, author: author.value, search: search.value, from: range.value?.[0], to: range.value?.[1] },
+      params: { limit: limit.value, author: author.value, search: search.value, from: from.value || undefined, to: to.value || undefined },
     })
   } finally {
     loading.value = false
   }
+}
+function reset() {
+  author.value = search.value = ''
+  from.value = to.value = null
+  load()
 }
 async function openRev(row) {
   detail.value = await http.get(`/repos/${props.repo.id}/revision/${row.revision}`)
@@ -77,6 +94,34 @@ onMounted(load)
 </script>
 
 <style scoped>
+.filter-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.filters {
+  display: flex;
+  gap: 14px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.filters label {
+  flex: 1;
+  min-width: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.filters label.narrow {
+  flex: 0 0 130px;
+  min-width: 0;
+}
+.btns {
+  display: flex;
+}
 .diff {
   background: #fafafa;
   border: 1px solid #ebeef5;

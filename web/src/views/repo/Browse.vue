@@ -1,39 +1,57 @@
 <template>
   <div>
-    <div class="toolbar">
-      <el-breadcrumb separator="/">
-        <el-breadcrumb-item><a @click="go('/')">{{ repo.name }}</a></el-breadcrumb-item>
-        <el-breadcrumb-item v-for="(seg, i) in segs" :key="i"><a @click="go('/' + segs.slice(0, i + 1).join('/'))">{{ seg }}</a></el-breadcrumb-item>
-      </el-breadcrumb>
-      <span class="spacer" />
-      <el-input v-model="rev" placeholder="版本号（默认 HEAD）" style="width: 180px" clearable @change="load" />
+    <div class="browse-head panel" style="margin-bottom: 0; border-bottom: 1px solid var(--line); border-radius: 0">
+      <div class="breadcrumb-wrap">
+        <el-breadcrumb separator="/" class="file-breadcrumb">
+          <el-breadcrumb-item><a @click="go('/')">{{ repo.name }}</a></el-breadcrumb-item>
+          <el-breadcrumb-item v-for="(seg, i) in segs" :key="i"><a @click="go('/' + segs.slice(0, i + 1).join('/'))">{{ seg }}</a></el-breadcrumb-item>
+        </el-breadcrumb>
+      </div>
+      <div class="rev-selector">
+        <span class="label">版本</span>
+        <el-input v-model="rev" placeholder="HEAD" style="width: 140px" clearable size="small" @change="load" />
+      </div>
     </div>
-    <el-table :data="entries" v-loading="loading" size="small" @row-click="open" style="cursor: pointer">
-      <el-table-column label="名称" min-width="260">
-        <template #default="{ row }">
-          <el-icon style="vertical-align: middle; margin-right: 4px" :color="row.kind === 'dir' ? '#e6a23c' : '#909399'">
-            <Folder v-if="row.kind === 'dir'" /><Document v-else />
-          </el-icon>
-          {{ row.name }}
-          <el-tooltip v-if="row.lock" :content="`已被 ${row.lock.owner} 锁定`"><el-icon color="#f56c6c"><Lock /></el-icon></el-tooltip>
-        </template>
-      </el-table-column>
-      <el-table-column label="大小" width="100"><template #default="{ row }">{{ row.kind === 'dir' ? '' : fmtSize(row.size) }}</template></el-table-column>
-      <el-table-column label="版本" width="80"><template #default="{ row }">r{{ row.commit.revision }}</template></el-table-column>
-      <el-table-column label="作者" width="120" prop="commit.author" />
-      <el-table-column label="修改时间" width="170"><template #default="{ row }">{{ fmtTime(row.commit.date) }}</template></el-table-column>
-    </el-table>
+    <div class="panel" style="padding: 0; overflow: hidden">
+      <el-table :data="entries" v-loading="loading" size="small" @row-click="open" style="cursor: pointer">
+        <el-table-column label="名称" min-width="260">
+          <template #default="{ row }">
+            <div class="file-item">
+              <el-icon class="file-icon" :color="row.kind === 'dir' ? '#e6a23c' : '#909399'">
+                <Folder v-if="row.kind === 'dir'" /><Document v-else />
+              </el-icon>
+              <span class="file-name">{{ row.name }}</span>
+              <el-tooltip v-if="row.lock" :content="`已被 ${row.lock.owner} 锁定`">
+                <el-icon class="lock-icon"><Lock /></el-icon>
+              </el-tooltip>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="大小" width="100" align="right"><template #default="{ row }">{{ row.kind === 'dir' ? '—' : fmtSize(row.size) }}</template></el-table-column>
+        <el-table-column label="版本" width="90" align="center"><template #default="{ row }"><span class="chip brand mono">r{{ row.commit.revision }}</span></template></el-table-column>
+        <el-table-column label="作者" width="120"><template #default="{ row }"><b>{{ row.commit.author }}</b></template></el-table-column>
+        <el-table-column label="修改时间" width="180"><template #default="{ row }">{{ fmtTime(row.commit.date) }}</template></el-table-column>
+      </el-table>
+    </div>
 
-    <el-drawer v-model="drawer" :title="file?.path" size="60%">
+    <el-drawer v-model="drawer" :title="file?.path" size="70%" @open="onDrawerOpen">
       <div v-if="file">
-        <div class="toolbar">
-          <span class="muted">{{ fmtSize(file.size) }}</span>
-          <span class="spacer" />
-          <el-button size="small" icon="Download" @click="download(file.path)">下载</el-button>
+        <div class="file-info">
+          <div class="info-item">
+            <span class="label">大小</span>
+            <span>{{ fmtSize(file.size) }}</span>
+          </div>
+          <div class="spacer" />
+          <el-button size="small" type="primary" icon="Download" @click="download(file.path)">下载文件</el-button>
         </div>
-        <el-empty v-if="file.too_large" description="文件超过 1MB，请下载查看" />
-        <el-empty v-else-if="file.binary" description="二进制文件，请下载查看" />
-        <pre v-else class="hljs code"><code v-html="highlighted"></code></pre>
+        <el-empty v-if="file.too_large" description="文件超过 1MB，请下载查看" style="margin-top: 60px" />
+        <el-empty v-else-if="file.binary" description="二进制文件，请下载查看" style="margin-top: 60px" />
+        <div v-else class="code-viewer">
+          <div class="code-header">
+            <span class="mono" style="font-size: 12px; color: var(--text-2)">{{ file.name }}</span>
+          </div>
+          <pre class="hljs code"><code v-html="highlighted"></code></pre>
+        </div>
       </div>
     </el-drawer>
   </div>
@@ -91,16 +109,95 @@ function download(p) {
   if (rev.value) q.set('rev', rev.value)
   window.open(`/api/repos/${props.repo.id}/download?${q}`)
 }
+function onDrawerOpen() {
+  // reset scroll when drawer opens
+}
 onMounted(load)
 </script>
 
 <style scoped>
+.browse-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+}
+.breadcrumb-wrap {
+  flex: 1;
+}
+.file-breadcrumb :deep(.el-breadcrumb__item) {
+  font-size: 13px;
+}
+.file-breadcrumb :deep(.el-breadcrumb__inner a) {
+  color: var(--brand);
+  cursor: pointer;
+}
+.rev-selector {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rev-selector .label {
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.file-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.file-icon {
+  font-size: 15px;
+  flex-shrink: 0;
+}
+.file-name {
+  font-size: 13px;
+  color: var(--text);
+  font-weight: 500;
+}
+.lock-icon {
+  color: #f56c6c;
+  font-size: 12px;
+}
+.file-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0 16px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
+}
+.info-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.info-item .label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.spacer { flex: 1; }
+.code-viewer {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.code-header {
+  background: #f7f9fb;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
 .code {
   font-size: 13px;
   padding: 12px;
-  border: 1px solid #ebeef5;
   overflow: auto;
   margin: 0;
+  max-height: calc(100vh - 240px);
 }
 a {
   cursor: pointer;

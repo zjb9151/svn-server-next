@@ -100,7 +100,11 @@ func (s *Server) resolveAlerts(c *gin.Context) {
 }
 
 func (s *Server) getSettings(c *gin.Context) {
-	ok(c, gin.H{"config": s.app.Cfg.Get(), "config_file": s.app.Cfg.Path()})
+	var rt gin.H
+	if b := s.app.Bundle; b != nil {
+		rt = gin.H{"version": b.Version, "dir": b.Root}
+	}
+	ok(c, gin.H{"config": s.app.Cfg.Get(), "config_file": s.app.Cfg.Path(), "bundle": rt})
 }
 
 // settingsInput is the subset of configuration editable from the Web UI.
@@ -110,6 +114,7 @@ type settingsInput struct {
 		SessionTimeoutMinutes int    `json:"session_timeout_minutes"`
 		PublicHost            string `json:"public_host"`
 	} `json:"server"`
+	Storage   StorageInput           `json:"storage"`
 	Log       config.LogConfig       `json:"log"`
 	SVN       config.SVNConfig       `json:"svn"`
 	Svnserve  config.SvnserveConfig  `json:"svnserve"`
@@ -118,6 +123,11 @@ type settingsInput struct {
 	Hooks     config.HooksConfig     `json:"hooks"`
 	Retention config.RetentionConfig `json:"retention"`
 	Alert     config.AlertConfig     `json:"alert"`
+}
+
+type StorageInput struct {
+	ReposDir  string `json:"repos_dir"`
+	BackupDir string `json:"backup_dir"`
 }
 
 func (s *Server) saveSettings(c *gin.Context) {
@@ -129,6 +139,8 @@ func (s *Server) saveSettings(c *gin.Context) {
 	next, err := s.app.Cfg.Update(func(cfg *config.Config) {
 		cfg.Server.SessionTimeoutMinutes = in.Server.SessionTimeoutMinutes
 		cfg.Server.PublicHost = strings.TrimSpace(in.Server.PublicHost)
+		cfg.Storage.ReposDir = strings.TrimSpace(in.Storage.ReposDir)
+		cfg.Storage.BackupDir = strings.TrimSpace(in.Storage.BackupDir)
 		in.Log.File = cfg.Log.File
 		cfg.Log = in.Log
 		cfg.SVN = in.SVN
@@ -144,7 +156,7 @@ func (s *Server) saveSettings(c *gin.Context) {
 		return
 	}
 	logx.SetLevel(next.Log.Level)
-	s.app.SVN.BinDir = next.SVN.BinDir
+	s.app.RefreshSVN()
 	s.app.Audit(actor(c), "system", "settings", "config", "", true)
 	if err := s.svc.Apply(); err != nil {
 		// keep the saved settings but surface the service error so the admin can fix or revert

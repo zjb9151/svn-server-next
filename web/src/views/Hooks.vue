@@ -1,144 +1,148 @@
 <template>
-  <el-card>
-    <el-tabs v-model="tab">
-      <el-tab-pane label="执行日志" name="logs">
-        <div class="toolbar">
-          <el-select v-model="q.repo_id" clearable placeholder="全部仓库" style="width: 160px" @change="loadLogs(1)">
-            <el-option v-for="r in repos" :key="r.id" :value="r.id" :label="r.name" />
-          </el-select>
-          <el-select v-model="q.hook_type" clearable placeholder="全部钩子" style="width: 180px" @change="loadLogs(1)">
-            <el-option v-for="k in kinds" :key="k.type" :value="k.type" />
-          </el-select>
-          <el-select v-model="q.result" clearable placeholder="全部结果" style="width: 120px" @change="loadLogs(1)">
-            <el-option value="success" label="成功" /><el-option value="failed" label="失败" />
-          </el-select>
-          <el-select v-model="q.dry_run" clearable placeholder="全部类型" style="width: 120px" @change="loadLogs(1)">
-            <el-option value="false" label="真实执行" /><el-option value="true" label="试运行" />
-          </el-select>
-          <el-button icon="Refresh" @click="loadLogs()">刷新</el-button>
-        </div>
-        <el-table :data="logs" size="small" @row-click="(r) => (logSel = r)" style="cursor: pointer">
-          <el-table-column label="时间" width="160"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
-          <el-table-column label="仓库" prop="repo_name" width="130" />
-          <el-table-column label="钩子" prop="hook_type" width="170" />
-          <el-table-column label="用户" prop="svn_user" width="100" />
-          <el-table-column label="结果" width="130">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.exit_code === 0 ? 'success' : 'danger'">{{ row.exit_code === 0 ? '成功' : '退出码 ' + row.exit_code }}</el-tag>
-              <el-tag v-if="row.timed_out" size="small" type="warning" style="margin-left: 4px">超时</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="耗时" width="90"><template #default="{ row }">{{ row.duration_ms }} ms</template></el-table-column>
-          <el-table-column label="类型" width="90">
-            <template #default="{ row }">{{ row.dry_run ? '试运行' : row.builtin ? '内置策略' : '真实' }}</template>
-          </el-table-column>
-          <el-table-column label="stderr" prop="stderr" show-overflow-tooltip />
-        </el-table>
-        <el-pagination style="margin-top: 12px" layout="total, prev, pager, next" :total="logTotal" :page-size="20" v-model:current-page="logPage" @current-change="loadLogs" />
-      </el-tab-pane>
+  <div>
+    <PageHead title="钩子与规则" sub="管理提交钩子、执行日志、模板库和密钥。" />
+    
+    <div class="panel tabs-panel">
+      <el-tabs v-model="tab" class="hooks-tabs">
+        <el-tab-pane label="执行日志" name="logs">
+          <div class="toolbar">
+            <el-select v-model="q.repo_id" clearable placeholder="全部仓库" style="width: 160px" @change="loadLogs(1)">
+              <el-option v-for="r in repos" :key="r.id" :value="r.id" :label="r.name" />
+            </el-select>
+            <el-select v-model="q.hook_type" clearable placeholder="全部钩子" style="width: 180px" @change="loadLogs(1)">
+              <el-option v-for="k in kinds" :key="k.type" :value="k.type" />
+            </el-select>
+            <el-select v-model="q.result" clearable placeholder="全部结果" style="width: 120px" @change="loadLogs(1)">
+              <el-option value="success" label="成功" /><el-option value="failed" label="失败" />
+            </el-select>
+            <el-select v-model="q.dry_run" clearable placeholder="全部类型" style="width: 120px" @change="loadLogs(1)">
+              <el-option value="false" label="真实执行" /><el-option value="true" label="试运行" />
+            </el-select>
+            <el-button icon="Refresh" @click="loadLogs()">刷新</el-button>
+          </div>
+          <el-table :data="logs" size="small" @row-click="(r) => (logSel = r)" style="cursor: pointer">
+            <el-table-column label="时间" width="160"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
+            <el-table-column label="仓库" prop="repo_name" width="130" />
+            <el-table-column label="钩子" prop="hook_type" width="170" />
+            <el-table-column label="用户" prop="svn_user" width="100" />
+            <el-table-column label="结果" width="130">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.exit_code === 0 ? 'success' : 'danger'">{{ row.exit_code === 0 ? '成功' : '退出码 ' + row.exit_code }}</el-tag>
+                <el-tag v-if="row.timed_out" size="small" type="warning" style="margin-left: 4px">超时</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="耗时" width="90"><template #default="{ row }">{{ row.duration_ms }} ms</template></el-table-column>
+            <el-table-column label="类型" width="90">
+              <template #default="{ row }">{{ row.dry_run ? '试运行' : row.builtin ? '内置策略' : '真实' }}</template>
+            </el-table-column>
+            <el-table-column label="stderr" prop="stderr" show-overflow-tooltip />
+          </el-table>
+          <el-pagination style="margin-top: 12px" layout="total, prev, pager, next" :total="logTotal" :page-size="20" v-model:current-page="logPage" @current-change="loadLogs" />
+        </el-tab-pane>
 
-      <el-tab-pane label="模板库" name="templates">
-        <div class="toolbar">
-          <span class="muted">平台级模板，所有仓库的钩子编辑页可直接引用</span>
-          <span class="spacer" />
-          <el-button v-if="isAdmin" type="primary" icon="Plus" @click="openTpl()">新增模板</el-button>
-        </div>
-        <el-table :data="templates">
-          <el-table-column label="名称" prop="name" min-width="160" />
-          <el-table-column label="分类" prop="category" width="100" />
-          <el-table-column label="适用钩子" prop="hook_types" min-width="160" />
-          <el-table-column label="解释器" prop="interpreter" width="100" />
-          <el-table-column label="所需密钥" prop="secrets" width="160" />
-          <el-table-column label="说明" prop="description" show-overflow-tooltip />
-          <el-table-column label="来源" width="80"><template #default="{ row }">{{ row.builtin ? '内置' : '自定义' }}</template></el-table-column>
-          <el-table-column label="操作" width="130">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="openTpl(row)">{{ row.builtin || !isAdmin ? '查看' : '编辑' }}</el-button>
-              <el-button v-if="isAdmin && !row.builtin" link type="danger" @click="removeTpl(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-tab-pane>
+        <el-tab-pane label="模板库" name="templates">
+          <div class="toolbar">
+            <span class="muted">平台级模板，所有仓库的钩子编辑页可直接引用</span>
+            <span class="spacer" />
+            <el-button v-if="isAdmin" type="primary" icon="Plus" @click="openTpl()">新增模板</el-button>
+          </div>
+          <el-table :data="templates">
+            <el-table-column label="名称" prop="name" min-width="160" />
+            <el-table-column label="分类" prop="category" width="100" />
+            <el-table-column label="适用钩子" prop="hook_types" min-width="160" />
+            <el-table-column label="解释器" prop="interpreter" width="100" />
+            <el-table-column label="所需密钥" prop="secrets" width="160" />
+            <el-table-column label="说明" prop="description" show-overflow-tooltip />
+            <el-table-column label="来源" width="80"><template #default="{ row }">{{ row.builtin ? '内置' : '自定义' }}</template></el-table-column>
+            <el-table-column label="操作" width="130">
+              <template #default="{ row }">
+                <el-button link type="primary" @click="openTpl(row)">{{ row.builtin || !isAdmin ? '查看' : '编辑' }}</el-button>
+                <el-button v-if="isAdmin && !row.builtin" link type="danger" @click="removeTpl(row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
 
-      <el-tab-pane label="密钥" name="secrets">
-        <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px"
-          title="密钥加密存储在独立的 secret 目录，仅在钩子执行时以环境变量 SECRET_<名称> 注入到配置了该密钥的脚本中，页面不回显明文。" />
-        <div class="toolbar">
-          <span class="spacer" />
-          <el-button v-if="isAdmin" type="primary" icon="Plus" @click="openSecret()">新增密钥</el-button>
-        </div>
-        <el-table :data="secrets">
-          <el-table-column label="名称" width="220"><template #default="{ row }"><span class="mono">{{ row.name }}</span></template></el-table-column>
-          <el-table-column label="环境变量" width="240"><template #default="{ row }"><span class="mono">SECRET_{{ row.name }}</span></template></el-table-column>
-          <el-table-column label="说明" prop="description" />
-          <el-table-column label="更新时间" width="170"><template #default="{ row }">{{ fmtTime(row.updated_at) }}</template></el-table-column>
-          <el-table-column label="操作" width="130" v-if="isAdmin">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="openSecret(row)">更新</el-button>
-              <el-button link type="danger" @click="removeSecret(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-tab-pane>
-    </el-tabs>
-  </el-card>
+        <el-tab-pane label="密钥" name="secrets">
+          <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px"
+            title="密钥加密存储在独立的 secret 目录，仅在钩子执行时以环境变量 SECRET_<名称> 注入到配置了该密钥的脚本中，页面不回显明文。" />
+          <div class="toolbar">
+            <span class="spacer" />
+            <el-button v-if="isAdmin" type="primary" icon="Plus" @click="openSecret()">新增密钥</el-button>
+          </div>
+          <el-table :data="secrets">
+            <el-table-column label="名称" width="220"><template #default="{ row }"><span class="mono">{{ row.name }}</span></template></el-table-column>
+            <el-table-column label="环境变量" width="240"><template #default="{ row }"><span class="mono">SECRET_{{ row.name }}</span></template></el-table-column>
+            <el-table-column label="说明" prop="description" />
+            <el-table-column label="更新时间" width="170"><template #default="{ row }">{{ fmtTime(row.updated_at) }}</template></el-table-column>
+            <el-table-column label="操作" width="130" v-if="isAdmin">
+              <template #default="{ row }">
+                <el-button link type="primary" @click="openSecret(row)">更新</el-button>
+                <el-button link type="danger" @click="removeSecret(row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
 
-  <el-drawer v-model="logDrawer" title="执行详情" size="55%">
-    <template v-if="logSel">
-      <el-descriptions :column="2" border size="small">
-        <el-descriptions-item label="仓库">{{ logSel.repo_name }}</el-descriptions-item>
-        <el-descriptions-item label="钩子">{{ logSel.hook_type }}</el-descriptions-item>
-        <el-descriptions-item label="用户">{{ logSel.svn_user }}</el-descriptions-item>
-        <el-descriptions-item label="退出码">{{ logSel.exit_code }}</el-descriptions-item>
-        <el-descriptions-item label="耗时">{{ logSel.duration_ms }} ms</el-descriptions-item>
-        <el-descriptions-item label="时间">{{ fmtTime(logSel.created_at) }}</el-descriptions-item>
-        <el-descriptions-item label="参数" :span="2"><span class="mono">{{ logSel.args }}</span></el-descriptions-item>
-      </el-descriptions>
-      <template v-if="logSel.stdin"><div class="muted" style="margin-top: 8px">stdin</div><pre class="output">{{ logSel.stdin }}</pre></template>
-      <div class="muted" style="margin-top: 8px">stdout</div>
-      <pre class="output">{{ logSel.stdout || '(空)' }}</pre>
-      <div class="muted">stderr</div>
-      <pre class="output">{{ logSel.stderr || '(空)' }}</pre>
-    </template>
-  </el-drawer>
+    <el-drawer v-model="logDrawer" title="执行详情" size="55%">
+      <template v-if="logSel">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="仓库">{{ logSel.repo_name }}</el-descriptions-item>
+          <el-descriptions-item label="钩子">{{ logSel.hook_type }}</el-descriptions-item>
+          <el-descriptions-item label="用户">{{ logSel.svn_user }}</el-descriptions-item>
+          <el-descriptions-item label="退出码">{{ logSel.exit_code }}</el-descriptions-item>
+          <el-descriptions-item label="耗时">{{ logSel.duration_ms }} ms</el-descriptions-item>
+          <el-descriptions-item label="时间">{{ fmtTime(logSel.created_at) }}</el-descriptions-item>
+          <el-descriptions-item label="参数" :span="2"><span class="mono">{{ logSel.args }}</span></el-descriptions-item>
+        </el-descriptions>
+        <template v-if="logSel.stdin"><div class="muted" style="margin-top: 8px">stdin</div><pre class="output">{{ logSel.stdin }}</pre></template>
+        <div class="muted" style="margin-top: 8px">stdout</div>
+        <pre class="output">{{ logSel.stdout || '(空)' }}</pre>
+        <div class="muted">stderr</div>
+        <pre class="output">{{ logSel.stderr || '(空)' }}</pre>
+      </template>
+    </el-drawer>
 
-  <el-dialog v-model="tplDlg" :title="tpl.id ? '模板' : '新增模板'" width="860px">
-    <el-form :model="tpl" label-width="80px" :disabled="tpl.builtin || !isAdmin">
-      <el-row :gutter="12">
-        <el-col :span="12"><el-form-item label="名称"><el-input v-model="tpl.name" /></el-form-item></el-col>
-        <el-col :span="12"><el-form-item label="分类"><el-input v-model="tpl.category" placeholder="校验 / 通知 / 同步" /></el-form-item></el-col>
-        <el-col :span="12">
-          <el-form-item label="适用钩子">
-            <el-select v-model="tplTypes" multiple style="width: 100%"><el-option v-for="k in kinds" :key="k.type" :value="k.type" /></el-select>
-          </el-form-item>
-        </el-col>
-        <el-col :span="12">
-          <el-form-item label="解释器">
-            <el-select v-model="tpl.interpreter" style="width: 100%"><el-option v-for="i in interpreters" :key="i" :value="i" /></el-select>
-          </el-form-item>
-        </el-col>
-        <el-col :span="12"><el-form-item label="所需密钥"><el-input v-model="tpl.secrets" placeholder="逗号分隔，如 WECOM_WEBHOOK" /></el-form-item></el-col>
-        <el-col :span="12"><el-form-item label="说明"><el-input v-model="tpl.description" /></el-form-item></el-col>
-      </el-row>
-    </el-form>
-    <CodeEditor v-model="tpl.script" :language="tpl.interpreter" height="360px" :readonly="tpl.builtin || !isAdmin" />
-    <template #footer>
-      <el-button @click="tplDlg = false">关闭</el-button>
-      <el-button v-if="isAdmin && !tpl.builtin" type="primary" @click="saveTpl">保存</el-button>
-    </template>
-  </el-dialog>
+    <el-dialog v-model="tplDlg" :title="tpl.id ? '模板' : '新增模板'" width="860px">
+      <el-form :model="tpl" label-width="80px" :disabled="tpl.builtin || !isAdmin">
+        <el-row :gutter="12">
+          <el-col :span="12"><el-form-item label="名称"><el-input v-model="tpl.name" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="分类"><el-input v-model="tpl.category" placeholder="校验 / 通知 / 同步" /></el-form-item></el-col>
+          <el-col :span="12">
+            <el-form-item label="适用钩子">
+              <el-select v-model="tplTypes" multiple style="width: 100%"><el-option v-for="k in kinds" :key="k.type" :value="k.type" /></el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="解释器">
+              <el-select v-model="tpl.interpreter" style="width: 100%"><el-option v-for="i in interpreters" :key="i" :value="i" /></el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12"><el-form-item label="所需密钥"><el-input v-model="tpl.secrets" placeholder="逗号分隔，如 WECOM_WEBHOOK" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="说明"><el-input v-model="tpl.description" /></el-form-item></el-col>
+        </el-row>
+      </el-form>
+      <CodeEditor v-model="tpl.script" :language="tpl.interpreter" height="360px" :readonly="tpl.builtin || !isAdmin" />
+      <template #footer>
+        <el-button @click="tplDlg = false">关闭</el-button>
+        <el-button v-if="isAdmin && !tpl.builtin" type="primary" @click="saveTpl">保存</el-button>
+      </template>
+    </el-dialog>
 
-  <el-dialog v-model="secDlg" :title="sec.exists ? '更新密钥' : '新增密钥'" width="480px">
-    <el-form :model="sec" label-width="70px">
-      <el-form-item label="名称"><el-input v-model="sec.name" :disabled="sec.exists" placeholder="大写字母/数字/下划线，如 WECOM_WEBHOOK" /></el-form-item>
-      <el-form-item label="值"><el-input v-model="sec.value" type="password" show-password placeholder="Webhook 地址或 Token" /></el-form-item>
-      <el-form-item label="说明"><el-input v-model="sec.description" /></el-form-item>
-    </el-form>
-    <template #footer>
-      <el-button @click="secDlg = false">取消</el-button>
-      <el-button type="primary" @click="saveSecret">保存</el-button>
-    </template>
-  </el-dialog>
+    <el-dialog v-model="secDlg" :title="sec.exists ? '更新密钥' : '新增密钥'" width="480px">
+      <el-form :model="sec" label-width="70px">
+        <el-form-item label="名称"><el-input v-model="sec.name" :disabled="sec.exists" placeholder="大写字母/数字/下划线，如 WECOM_WEBHOOK" /></el-form-item>
+        <el-form-item label="值"><el-input v-model="sec.value" type="password" show-password placeholder="Webhook 地址或 Token" /></el-form-item>
+        <el-form-item label="说明"><el-input v-model="sec.description" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="secDlg = false">取消</el-button>
+        <el-button type="primary" @click="saveSecret">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
 </template>
 
 <script setup>
@@ -147,6 +151,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { fmtTime } from '../api'
 import { isAdmin } from '../store'
+import PageHead from '../components/PageHead.vue'
 import CodeEditor from '../components/CodeEditor.vue'
 
 const route = useRoute()
@@ -225,3 +230,59 @@ onMounted(async () => {
   loadSecrets()
 })
 </script>
+
+<style scoped>
+.tabs-panel {
+  padding: 0;
+  overflow: hidden;
+}
+.hooks-tabs :deep(.el-tabs__header) {
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+  background: #fafbfc;
+  padding: 0 20px;
+}
+.hooks-tabs :deep(.el-tabs__item) {
+  font-size: 13px;
+  color: var(--text-2);
+  height: 48px;
+}
+.hooks-tabs :deep(.el-tabs__item.is-active) {
+  color: var(--brand);
+}
+.hooks-tabs :deep(.el-tabs__active-bar) {
+  background: var(--brand);
+}
+.hooks-tabs :deep(.el-tabs__content) {
+  padding: 20px;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.spacer {
+  flex: 1;
+}
+.muted {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.output {
+  background: #f5f7fa;
+  border: 1px solid var(--line);
+  padding: 12px;
+  border-radius: var(--radius);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-2);
+  overflow-x: auto;
+}
+.mono {
+  font-family: Consolas, 'JetBrains Mono', Menlo, monospace;
+  font-size: 12px;
+}
+</style>

@@ -64,6 +64,10 @@ type DatabaseConfig struct {
 }
 
 type SVNConfig struct {
+	// UseBundled uses the Subversion/Apache runtime embedded in the binary (when the build has one).
+	// It overrides bin_dir and, in managed Apache mode, apache.binary/server_root/modules.
+	// Load starts from Default(), so config files without this key keep the default (true).
+	UseBundled bool `yaml:"use_bundled" json:"use_bundled"`
 	// BinDir containing svnadmin/svnlook/svn/svnserve. Empty means use PATH.
 	BinDir string `yaml:"bin_dir" json:"bin_dir"`
 	Realm  string `yaml:"realm" json:"realm"`
@@ -134,7 +138,7 @@ func Default() *Config {
 		Log:      LogConfig{Level: "info", MaxSizeMB: 50, MaxBackups: 10, MaxAgeDays: 30},
 		Storage:  StorageConfig{DataDir: "data"},
 		Database: DatabaseConfig{Driver: "sqlite"},
-		SVN:      SVNConfig{Realm: "svn-server-next"},
+		SVN:      SVNConfig{Realm: "svn-server-next", UseBundled: true},
 		Svnserve: SvnserveConfig{Enabled: true, ListenHost: "0.0.0.0", Port: 3690},
 		Apache: ApacheConfig{
 			HTTPEnabled: false, HTTPPort: 80, HTTPSEnabled: false, HTTPSPort: 443,
