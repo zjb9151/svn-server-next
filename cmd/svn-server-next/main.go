@@ -99,6 +99,8 @@ func openApp(cfgPath string, server bool) (*core.App, error) {
 		if server {
 			return nil, err
 		}
+		// Log bundle preparation errors for non-server modes so users are aware
+		slog.Warn("bundle preparation failed", "dir", cfg.Storage.DataDir, "err", err)
 	} else if rt != nil {
 		app.Bundle = rt
 		app.RefreshSVN()
