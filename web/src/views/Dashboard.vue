@@ -24,7 +24,7 @@
               <el-tag v-else :type="row.running ? 'success' : 'danger'" size="small">{{ row.running ? '运行中' : '未运行' }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="端口">
+          <el-table-column label="端口" width="150">
             <template #default="{ row }">
               <el-tag v-for="p in row.ports" :key="p.proto" :type="p.listening ? 'success' : 'danger'" size="small" style="margin-right: 6px">
                 {{ p.proto }}:{{ p.port }} {{ p.listening ? '监听中' : '未监听' }}
@@ -32,10 +32,39 @@
             </template>
           </el-table-column>
           <el-table-column label="PID" prop="pid" width="80" />
-          <el-table-column label="模式/版本" width="200">
+          <el-table-column label="模式/版本" width="120">
             <template #default="{ row }">{{ row.mode || row.version }}</template>
           </el-table-column>
-          <el-table-column label="最近错误" prop="last_error" show-overflow-tooltip />
+          <el-table-column label="最近错误"  width="200" prop="last_error" show-overflow-tooltip />
+        <el-table-column label="操作" width="200">
+          <template #default="{ row }">
+            <template v-if="!row.enabled">
+              <span style="color: var(--text-2); font-size: 12px">服务未启用</span>
+            </template>
+            <template v-else-if="row.running">
+              <el-button
+                :loading="loading[`${row.name}-restart`]"
+                type="primary"
+                size="small"
+                @click="controlService(row.name, 'restart')"
+              >重启服务</el-button>
+              <el-button
+                :loading="loading[`${row.name}-stop`]"
+                type="danger"
+                size="small"
+                @click="controlService(row.name, 'stop')"
+              >停止服务</el-button>
+            </template>
+            <template v-else>
+              <el-button
+                :loading="loading[`${row.name}-start`]"
+                type="success"
+                size="small"
+                @click="controlService(row.name, 'start')"
+              >启动服务</el-button>
+            </template>
+          </template>
+        </el-table-column>
         </el-table>
       </div>
 
@@ -74,11 +103,14 @@
 
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
-import { Folder, User, UserFilled, DocumentCopy, Warning, CircleCloseFilled } from '@element-plus/icons-vue'
+import { Folder, User, UserFilled, DocumentCopy, Warning, CircleCloseFilled, ArrowUp, ArrowDown } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import http, { fmtTime } from '../api'
 
 const data = ref(null)
 const certStatus = { expiring: '即将过期', expired: '已过期', error: '签发失败' }
+const loading = ref({})
+
 const stats = computed(() => {
   const d = data.value
   return [
@@ -88,10 +120,26 @@ const stats = computed(() => {
     { label: '近 7 天成功备份', value: d.backups_7d, icon: 'DocumentCopy', color: '' },
     { label: '近 7 天钩子失败', value: d.hook_failures_7d, icon: 'Warning', color: d.hook_failures_7d ? '#d39b00' : '' },
     { label: '未处理告警', value: d.alerts, icon: 'CircleCloseFilled', color: d.alerts ? '#f56c6c' : '' },
+    { label: '上行流量 (近3个月)', value: d.traffic?.upload_kb ? `${(d.traffic.upload_kb / 1024 / 1024).toFixed(2)} GB` : '0 MB', icon: 'ArrowUp', color: '#18a35c' },
+    { label: '下行流量 (近3个月)', value: d.traffic?.download_kb ? `${(d.traffic.download_kb / 1024 / 1024).toFixed(2)} GB` : '0 MB', icon: 'ArrowDown', color: '#409eff' },
   ]
 })
+
 async function load() {
   data.value = await http.get('/dashboard')
+}
+
+async function controlService(name, action) {
+  loading.value[`${name}-${action}`] = true
+  try {
+    const res = await http.post(`/system/services/${name}/${action}`, {})
+    data.value.services = res
+    ElMessage.success(`${action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启'} ${name} 成功`)
+  } catch (e) {
+    ElMessage.error(e.response?.data?.message || '操作失败')
+  } finally {
+    loading.value[`${name}-${action}`] = false
+  }
 }
 let timer
 onMounted(() => {

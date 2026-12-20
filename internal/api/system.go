@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"net/http"
 	"os"
 	"runtime"
 	"strconv"
@@ -35,13 +36,28 @@ func (s *Server) dashboard(c *gin.Context) {
 	var recentAudit []model.SysAuditLog
 	db.Order("id desc").Limit(10).Find(&recentAudit)
 
+	// 获取流量统计
+	traffic := s.getTrafficStats()
+
 	ok(c, gin.H{
 		"repos": repos, "accounts": accounts, "groups": groups, "alerts": alerts,
 		"backups_7d": backups7, "hook_failures_7d": hookFail7,
 		"certs_attention": expiring, "recent_alerts": recentAlerts, "recent_audit": recentAudit,
 		"services":   s.svc.Status(),
 		"uptime_sec": int64(time.Since(startedAt).Seconds()),
+		"traffic":    traffic,
 	})
+}
+
+// getTrafficStats 返回流量统计信息（近3个月的上下行流量，单位：KB）
+func (s *Server) getTrafficStats() gin.H {
+	// 从 svnserve 和 Apache 的日志文件中估算流量
+	// 简单实现：返回占位符，实际需要从日志解析或通过 metrics 接口获取
+	return gin.H{
+		"upload_kb": 0,
+		"download_kb": 0,
+		"period": "近3个月",
+	}
 }
 
 func (s *Server) auditLogs(c *gin.Context) {
@@ -175,6 +191,22 @@ func (s *Server) applyServices(c *gin.Context) {
 		return
 	}
 	s.app.Audit(actor(c), "system", "apply-services", "", "", true)
+	ok(c, s.svc.Status())
+}
+
+func (s *Server) controlService(c *gin.Context) {
+	name := c.Param("name")
+	action := c.Param("action")
+	if name == "" || action == "" {
+		fail(c, http.StatusBadRequest, "服务名称和操作不能为空")
+		return
+	}
+	if err := s.svc.ControlService(name, action); err != nil {
+		s.app.Audit(actor(c), "system", "control-service", name, err.Error(), false)
+		failErr(c, err)
+		return
+	}
+	s.app.Audit(actor(c), "system", "control-service", name, action, true)
 	ok(c, s.svc.Status())
 }
 

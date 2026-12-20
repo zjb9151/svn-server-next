@@ -172,6 +172,7 @@ func (s *Server) Handler() http.Handler {
 	w.DELETE("/dns_accounts/:id", s.deleteDnsAccount)
 	w.PUT("/system/settings", s.saveSettings)
 	w.POST("/system/services/apply", s.applyServices)
+	w.POST("/system/services/:name/:action", s.controlService)
 	w.POST("/alerts/resolve", s.resolveAlerts)
 	w.GET("/admins", s.listAdmins)
 	w.POST("/admins", s.saveAdmin)

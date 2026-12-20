@@ -22,7 +22,7 @@
             <el-switch :model-value="repo.enabled" size="small" @change="toggle" />
             <el-button size="small" @click="$router.push('/repos')">← 所有仓库</el-button>
             <el-button size="small" @click="editDlg = true">仓库详情</el-button>
-            <el-button size="small" @click="go('backup')">创建备份</el-button>
+            <el-button size="small" @click="runBackup">创建备份</el-button>
             <el-button size="small" @click="rename">改名</el-button>
             <el-button size="small" type="danger" plain @click="delDlg = true">删除仓库</el-button>
             <el-button size="small" @click="go('hooks')">提交规则与通知</el-button>
@@ -129,6 +129,15 @@ async function rename() {
 function copy(t) {
   navigator.clipboard?.writeText(t)
   ElMessage.success('已复制')
+}
+async function runBackup() {
+  ElMessage.success('正在创建备份...')
+  try {
+    await http.post(`/repos/${repo.value.id}/backups`)
+    ElMessage.success('备份完成')
+  } catch (e) {
+    ElMessage.error(e.response?.data?.error || '备份失败')
+  }
 }
 onMounted(load)
 </script>

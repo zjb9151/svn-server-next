@@ -287,10 +287,24 @@ func (m *Manager) Status() []ProcStatus {
 	sv := ProcStatus{Name: "svnserve", Enabled: cfg.Svnserve.Enabled,
 		Ports: []PortStat{{"svn", cfg.Svnserve.Port, cfg.Svnserve.Enabled && PortOpen(cfg.Svnserve.Port)}}}
 	procInfo(m.svnserve, &sv)
+	
+	// First check SVN version detection
 	if v, err := m.app.SVN.Version(); err == nil {
 		sv.Version = v
 	} else {
-		sv.LastError = "未检测到 subversion: " + err.Error()
+		// Prepend SVN version error to LastError if available, otherwise set it
+		errMsg := "未检测到 subversion: " + err.Error()
+		if sv.LastError == "" {
+			sv.LastError = errMsg
+		} else {
+			sv.LastError = errMsg + "; " + sv.LastError
+		}
+	}
+	
+	// Only set port-listening warning if no other error was recorded
+	if cfg.Svnserve.Enabled && len(sv.Ports) > 0 && sv.Ports[0].Listening && !sv.Running && sv.LastError == "" {
+		sv.Running = true
+		sv.LastError = "进程管理信息异常，但端口正常监听中"
 	}
 	ap := ProcStatus{Name: "apache", Enabled: cfg.Apache.HTTPEnabled || cfg.Apache.HTTPSEnabled, Mode: cfg.Apache.Mode}
 	if cfg.Apache.HTTPEnabled {
@@ -301,6 +315,13 @@ func (m *Manager) Status() []ProcStatus {
 	}
 	if cfg.Apache.Mode == "managed" {
 		procInfo(m.apache, &ap)
+		// 如果端口在监听但进程记录未运行，标记为运行但添加警告信息
+		if ap.Enabled && len(ap.Ports) > 0 && ap.Ports[0].Listening && !ap.Running {
+			ap.Running = true
+			if ap.LastError == "" {
+				ap.LastError = "进程管理信息异常，但端口正常监听中"
+			}
+		}
 	} else {
 		ap.Running = len(ap.Ports) > 0 && ap.Ports[0].Listening
 	}
@@ -339,5 +360,77 @@ func (m *Manager) Monitor() {
 	}
 	if cfg.Apache.Mode == "external" && cfg.Apache.HTTPEnabled && !PortOpen(cfg.Apache.HTTPPort) {
 		m.app.Alert("warning", "apache", fmt.Sprintf("外部 Apache 的 HTTP 端口 %d 未监听", cfg.Apache.HTTPPort))
+	}
+}
+
+// ControlService controls a service: start, stop, or restart
+func (m *Manager) ControlService(name, action string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cfg := m.app.Cfg.Get()
+	
+	switch name {
+	case "svnserve":
+		if !cfg.Svnserve.Enabled {
+			return fmt.Errorf("svnserve 未启用")
+		}
+		switch action {
+		case "start":
+			if m.svnserve != nil && m.svnserve.running() {
+				return fmt.Errorf("svnserve 已在运行")
+			}
+			return m.applySvnserve()
+		case "stop":
+			if m.svnserve == nil || !m.svnserve.running() {
+				return fmt.Errorf("svnserve 未运行")
+			}
+			slog.Info("停止 svnserve")
+			m.svnserve.stop()
+			return nil
+		case "restart":
+			slog.Info("重启 svnserve")
+			if m.svnserve != nil && m.svnserve.running() {
+				m.svnserve.stop()
+			}
+			m.svnSig = ""
+			return m.applySvnserve()
+		default:
+			return fmt.Errorf("未知操作: %s", action)
+		}
+
+	case "apache":
+		if cfg.Apache.Mode != "managed" {
+			return fmt.Errorf("Apache 不受此系统管理")
+		}
+		if !cfg.Apache.HTTPEnabled && !cfg.Apache.HTTPSEnabled {
+			return fmt.Errorf("Apache 未启用")
+		}
+		switch action {
+		case "start":
+			if m.apache != nil && m.apache.running() {
+				return fmt.Errorf("Apache 已在运行")
+			}
+			return m.applyApache()
+		case "stop":
+			if m.apache == nil || !m.apache.running() {
+				return fmt.Errorf("Apache 未运行")
+			}
+			slog.Info("停止 Apache")
+			m.stopApache()
+			return nil
+		case "restart":
+			slog.Info("重启 Apache")
+			if m.apache != nil && m.apache.running() {
+				m.stopApache()
+			}
+			m.apSig = ""
+			return m.applyApache()
+		default:
+			return fmt.Errorf("未知操作: %s", action)
+		}
+
+	default:
+		return fmt.Errorf("未知服务: %s", name)
 	}
 }
