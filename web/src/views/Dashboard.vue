@@ -14,17 +14,17 @@
       <div class="panel">
         <div class="panel-title">服务状态</div>
         <el-table :data="data.services" size="small" style="margin-top: 12px">
-          <el-table-column label="服务" prop="name" width="120" />
-          <el-table-column label="启用" width="80">
+          <el-table-column label="服务" prop="name" width="90" />
+          <el-table-column label="启用" width="60">
             <template #default="{ row }"><el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '是' : '否' }}</el-tag></template>
           </el-table-column>
-          <el-table-column label="运行状态" width="110">
+          <el-table-column label="运行状态" width="90">
             <template #default="{ row }">
               <el-tag v-if="!row.enabled" type="info" size="small">未启用</el-tag>
               <el-tag v-else :type="row.running ? 'success' : 'danger'" size="small">{{ row.running ? '运行中' : '未运行' }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="端口" width="150">
+          <el-table-column label="端口" width="130">
             <template #default="{ row }">
               <el-tag v-for="p in row.ports" :key="p.proto" :type="p.listening ? 'success' : 'danger'" size="small" style="margin-right: 6px">
                 {{ p.proto }}:{{ p.port }} {{ p.listening ? '监听中' : '未监听' }}
@@ -32,11 +32,18 @@
             </template>
           </el-table-column>
           <el-table-column label="PID" prop="pid" width="80" />
-          <el-table-column label="模式/版本" width="120">
-            <template #default="{ row }">{{ row.mode || row.version }}</template>
+          <el-table-column label="模式/版本" width="140">
+            <template #default="{ row }">
+              <span class="ver-cell" :class="{ clickable: hasUpdate(row) }" @click="hasUpdate(row) && goUpdate(row)">
+                <span class="ver-text">{{ displayVer(row) }}</span>
+                <el-tooltip v-if="hasUpdate(row)" :content="updateTip(row)" placement="top">
+                  <span class="update-dot" />
+                </el-tooltip>
+              </span>
+            </template>
           </el-table-column>
           <el-table-column label="最近错误"  width="200" prop="last_error" show-overflow-tooltip />
-        <el-table-column label="操作" width="200">
+        <el-table-column label="操作" width="180">
           <template #default="{ row }">
             <template v-if="!row.enabled">
               <span style="color: var(--text-2); font-size: 12px">服务未启用</span>
@@ -103,13 +110,39 @@
 
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { Folder, User, UserFilled, DocumentCopy, Warning, CircleCloseFilled, ArrowUp, ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import http, { fmtTime } from '../api'
 
+const router = useRouter()
 const data = ref(null)
 const certStatus = { expiring: '即将过期', expired: '已过期', error: '签发失败' }
 const loading = ref({})
+
+// component update state keyed by service name (svnserve -> svn, apache -> apache)
+const compByService = { svnserve: 'svn', apache: 'apache' }
+function compOf(row) {
+  const name = compByService[row.name]
+  return (data.value?.components || []).find((c) => c.component === name)
+}
+function hasUpdate(row) {
+  const c = compOf(row)
+  return !!c?.update_available
+}
+function updateTip(row) {
+  const c = compOf(row)
+  if (!c) return ''
+  return `${c.label} 发现新版本 ${c.latest_version}（当前 ${c.local_version}），点击前往系统设置在线更新`
+}
+function goUpdate(row) {
+  const c = compOf(row)
+  router.push({ path: '/settings', query: { tab: 'components', focus: c?.component || '' } })
+}
+function displayVer(row) {
+  if (row.mode && row.version) return `${row.mode} · ${row.version}`
+  return row.mode || row.version || '-'
+}
 
 const stats = computed(() => {
   const d = data.value
@@ -211,5 +244,37 @@ onBeforeUnmount(() => clearInterval(timer))
 }
 .audit-item:last-child {
   border-bottom: none;
+}
+.ver-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.ver-cell.clickable {
+  cursor: pointer;
+  color: var(--brand);
+  font-weight: 600;
+}
+.ver-cell.clickable:hover .ver-text {
+  text-decoration: underline;
+}
+.ver-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.update-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f56c6c;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 3px rgba(245, 108, 108, 0.18);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 </style>

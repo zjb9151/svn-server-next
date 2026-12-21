@@ -1,7 +1,6 @@
 .dev/
 build/
 /dist/
-internal/bundle/assets/*.zip
 
 # Binary and executable files
 *.exe

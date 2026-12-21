@@ -122,6 +122,8 @@ func (s *Server) Handler() http.Handler {
 	a.GET("/system/settings", s.getSettings)
 	a.GET("/system/status", s.systemStatus)
 	a.GET("/system/logs", s.systemLogs)
+	a.GET("/system/components", s.componentStatus)
+	a.GET("/system/components/:name/task", s.componentTask)
 
 	w := a.Group("", s.adminOnly())
 	w.POST("/repos", s.createRepo)
@@ -171,6 +173,8 @@ func (s *Server) Handler() http.Handler {
 	w.PUT("/dns_accounts/:id", s.saveDnsAccount)
 	w.DELETE("/dns_accounts/:id", s.deleteDnsAccount)
 	w.PUT("/system/settings", s.saveSettings)
+	w.POST("/system/components/refresh", s.componentRefresh)
+	w.POST("/system/components/:name/install", s.componentInstall)
 	w.POST("/system/services/apply", s.applyServices)
 	w.POST("/system/services/:name/:action", s.controlService)
 	w.POST("/alerts/resolve", s.resolveAlerts)

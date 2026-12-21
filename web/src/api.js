@@ -36,9 +36,10 @@ export function fmtSize(n) {
 }
 
 export function fmtTime(t) {
-  if (!t || t.startsWith('0001')) return '-'
+  if (!t) return '-'
+  if (typeof t === 'string' && t.startsWith('0001')) return '-'
   const d = new Date(t)
-  if (isNaN(d)) return t
+  if (isNaN(d)) return String(t)
   const p = (v) => String(v).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }

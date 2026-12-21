@@ -25,7 +25,7 @@ import (
 	"time"
 
 	"github.com/zjb9151/svn-server-next/internal/api"
-	"github.com/zjb9151/svn-server-next/internal/bundle"
+	"github.com/zjb9151/svn-server-next/internal/components"
 	"github.com/zjb9151/svn-server-next/internal/config"
 	"github.com/zjb9151/svn-server-next/internal/core"
 	"github.com/zjb9151/svn-server-next/internal/logx"
@@ -93,18 +93,6 @@ func openApp(cfgPath string, server bool) (*core.App, error) {
 		return nil, err
 	}
 	app := core.New(store, db, box, exePath())
-	// The server extracts the embedded runtime; hook-runner and CLI commands reuse the extracted copy.
-	rt, err := bundle.Prepare(cfg.Storage.DataDir, server)
-	if err != nil {
-		if server {
-			return nil, err
-		}
-		// Log bundle preparation errors for non-server modes so users are aware
-		slog.Warn("bundle preparation failed", "dir", cfg.Storage.DataDir, "err", err)
-	} else if rt != nil {
-		app.Bundle = rt
-		app.RefreshSVN()
-	}
 	return app, nil
 }
 
@@ -133,12 +121,9 @@ func serve(cfgPath string) error {
 	if err := app.SeedTemplates(); err != nil {
 		slog.Warn("初始化钩子模板失败", "err", err)
 	}
-	if app.Bundle != nil {
-		slog.Info("内置运行环境", "version", app.Bundle.Version, "dir", app.Bundle.Root, "enabled", cfg.SVN.UseBundled)
-	}
 	if v, err := app.SVN.Version(); err != nil {
 		slog.Warn("未检测到 Subversion 命令行工具，仓库相关功能不可用", "err", err)
-		app.Alert("error", "subversion", "未检测到 svnadmin/svnlook，请安装 Subversion 或配置 svn.bin_dir")
+		app.Alert("error", "subversion", "未检测到 svnadmin/svnlook，请在系统设置中配置 Subversion 路径或使用在线安装")
 	} else {
 		slog.Info("Subversion", "version", v, "bin", app.SVN.Bin("svnadmin"))
 		app.ResolveAlerts("subversion")
@@ -154,6 +139,23 @@ func serve(cfgPath string) error {
 	if err := svc.Apply(); err != nil {
 		slog.Error("服务启动存在错误", "err", err)
 	}
+	// Refresh the online component version cache in the background and re-apply the
+	// services after an online install/update so new binaries take effect immediately.
+	app.Components.SetBeforeInstall(func(name string) {
+		svc.StopComponent(name)
+	})
+	app.Components.SetAfterInstall(func(name string) {
+		app.RefreshSVN()
+		if name == components.SVN {
+			app.ResolveAlerts("subversion")
+		}
+		if err := svc.Apply(); err != nil {
+			slog.Warn("组件安装后应用服务失败", "component", name, "err", err)
+		}
+	})
+	compCtx, compCancel := context.WithCancel(context.Background())
+	defer compCancel()
+	app.Components.Checker().Start(compCtx)
 	app.StartScheduler()
 	app.AddJob("@every 30s", "monitor", svc.Monitor)
 	app.AddJob("17 3 * * *", "cert-check", app.CheckCerts)

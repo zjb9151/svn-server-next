@@ -44,6 +44,7 @@ func (s *Server) dashboard(c *gin.Context) {
 		"backups_7d": backups7, "hook_failures_7d": hookFail7,
 		"certs_attention": expiring, "recent_alerts": recentAlerts, "recent_audit": recentAudit,
 		"services":   s.svc.Status(),
+		"components": s.app.Components.AllStatus(),
 		"uptime_sec": int64(time.Since(startedAt).Seconds()),
 		"traffic":    traffic,
 	})
@@ -54,9 +55,9 @@ func (s *Server) getTrafficStats() gin.H {
 	// 从 svnserve 和 Apache 的日志文件中估算流量
 	// 简单实现：返回占位符，实际需要从日志解析或通过 metrics 接口获取
 	return gin.H{
-		"upload_kb": 0,
+		"upload_kb":   0,
 		"download_kb": 0,
-		"period": "近3个月",
+		"period":      "近3个月",
 	}
 }
 
@@ -116,11 +117,7 @@ func (s *Server) resolveAlerts(c *gin.Context) {
 }
 
 func (s *Server) getSettings(c *gin.Context) {
-	var rt gin.H
-	if b := s.app.Bundle; b != nil {
-		rt = gin.H{"version": b.Version, "dir": b.Root}
-	}
-	ok(c, gin.H{"config": s.app.Cfg.Get(), "config_file": s.app.Cfg.Path(), "bundle": rt})
+	ok(c, gin.H{"config": s.app.Cfg.Get(), "config_file": s.app.Cfg.Path(), "components": s.app.Components.AllStatus()})
 }
 
 // settingsInput is the subset of configuration editable from the Web UI.
@@ -130,15 +127,16 @@ type settingsInput struct {
 		SessionTimeoutMinutes int    `json:"session_timeout_minutes"`
 		PublicHost            string `json:"public_host"`
 	} `json:"server"`
-	Storage   StorageInput           `json:"storage"`
-	Log       config.LogConfig       `json:"log"`
-	SVN       config.SVNConfig       `json:"svn"`
-	Svnserve  config.SvnserveConfig  `json:"svnserve"`
-	Apache    config.ApacheConfig    `json:"apache"`
-	ACME      config.ACMEConfig      `json:"acme"`
-	Hooks     config.HooksConfig     `json:"hooks"`
-	Retention config.RetentionConfig `json:"retention"`
-	Alert     config.AlertConfig     `json:"alert"`
+	Storage    StorageInput            `json:"storage"`
+	Log        config.LogConfig        `json:"log"`
+	SVN        config.SVNConfig        `json:"svn"`
+	Svnserve   config.SvnserveConfig   `json:"svnserve"`
+	Apache     config.ApacheConfig     `json:"apache"`
+	Components config.ComponentsConfig `json:"components"`
+	ACME       config.ACMEConfig       `json:"acme"`
+	Hooks      config.HooksConfig      `json:"hooks"`
+	Retention  config.RetentionConfig  `json:"retention"`
+	Alert      config.AlertConfig      `json:"alert"`
 }
 
 type StorageInput struct {
@@ -159,9 +157,11 @@ func (s *Server) saveSettings(c *gin.Context) {
 		cfg.Storage.BackupDir = strings.TrimSpace(in.Storage.BackupDir)
 		in.Log.File = cfg.Log.File
 		cfg.Log = in.Log
+		in.SVN.BinDir = config.NormalizeSVNBinDir(in.SVN.BinDir)
 		cfg.SVN = in.SVN
 		cfg.Svnserve = in.Svnserve
 		cfg.Apache = in.Apache
+		cfg.Components = in.Components
 		cfg.ACME = in.ACME
 		cfg.Hooks = in.Hooks
 		cfg.Retention = in.Retention
@@ -173,6 +173,7 @@ func (s *Server) saveSettings(c *gin.Context) {
 	}
 	logx.SetLevel(next.Log.Level)
 	s.app.RefreshSVN()
+	s.app.Components.InvalidateLocal()
 	s.app.Audit(actor(c), "system", "settings", "config", "", true)
 	if err := s.svc.Apply(); err != nil {
 		// keep the saved settings but surface the service error so the admin can fix or revert

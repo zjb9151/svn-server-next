@@ -103,10 +103,10 @@ func (a *App) CreateRepo(in RepoInput, act Actor) (*model.SvnRepo, error) {
 
 // ScanResult holds the result of scanning repositories.
 type ScanResult struct {
-	Found    []ScanRepo `json:"found"`     // repositories found on disk
-	Imported []string   `json:"imported"`  // successfully imported
-	Existing []string   `json:"existing"`  // already registered
-	Failed   []ScanError `json:"failed"`    // import failed
+	Found    []ScanRepo  `json:"found"`    // repositories found on disk
+	Imported []string    `json:"imported"` // successfully imported
+	Existing []string    `json:"existing"` // already registered
+	Failed   []ScanError `json:"failed"`   // import failed
 }
 
 type ScanRepo struct {

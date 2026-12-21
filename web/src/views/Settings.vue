@@ -4,7 +4,7 @@
       <div>
         <div class="eyebrow">系统管理</div>
         <h1>系统设置</h1>
-        <div class="sub">配置 SVN 协议、服务、证书和系统日志。</div>
+        <div class="sub">配置 SVN 协议、服务、运行组件、证书和系统日志。</div>
       </div>
     </div>
 
@@ -44,37 +44,114 @@
           <el-form-item label="HTTP 强制跳转 HTTPS"><el-switch v-model="cfg.apache.force_https" /></el-form-item>
           <el-form-item label="站点域名 (ServerName)"><el-input v-model="cfg.apache.server_name" /></el-form-item>
           <el-form-item label="访问路径前缀"><el-input v-model="cfg.apache.location_path" placeholder="/svn" /></el-form-item>
-          <el-form-item label="使用内置运行环境">
-            <el-switch v-model="cfg.svn.use_bundled" :disabled="!bundle" />
-            <span class="muted" style="margin-left: 8px">{{ bundle ? `内置 Subversion/Apache：${bundle.version}，开启后忽略下方程序路径与模块设置` : '当前程序未内置运行环境，使用下方配置的路径' }}</span>
-          </el-form-item>
           <el-form-item label="Apache 运行模式">
             <el-radio-group v-model="cfg.apache.mode">
               <el-radio value="managed">托管（由本程序启动独立 httpd 进程）</el-radio>
               <el-radio value="external">外部（生成 include 配置并调用重载命令）</el-radio>
             </el-radio-group>
+            <span class="muted" style="display: block; margin-top: 4px">组件路径与在线安装请前往「运行组件」页签</span>
           </el-form-item>
-          <template v-if="!usingBundle || cfg.apache.mode === 'external'">
-          <el-form-item label="httpd 可执行文件"><el-input v-model="cfg.apache.binary" /></el-form-item>
-          <el-form-item label="ServerRoot"><el-input v-model="cfg.apache.server_root" /></el-form-item>
-          </template>
           <template v-if="cfg.apache.mode === 'external'">
+            <el-form-item label="httpd 可执行文件"><el-input v-model="cfg.apache.binary" /></el-form-item>
             <el-form-item label="Include 文件"><el-input v-model="cfg.apache.include_file" placeholder="/etc/apache2/conf-enabled/svn-server-next.conf" /></el-form-item>
             <el-form-item label="配置检测命令"><el-input v-model="testCmd" placeholder="apachectl -t" /></el-form-item>
             <el-form-item label="重载命令"><el-input v-model="reloadCmd" placeholder="systemctl reload apache2" /></el-form-item>
           </template>
-          <el-form-item v-if="!usingBundle || cfg.apache.mode === 'external'" label="Apache 模块">
-            <el-input v-model="modules" type="textarea" :rows="5" class="mono" placeholder="每行：模块名 模块文件路径" />
-          </el-form-item>
           <el-divider content-position="left">访问地址</el-divider>
           <el-form-item label="对外主机名"><el-input v-model="cfg.server.public_host" placeholder="用于生成检出地址，留空则自动识别" /></el-form-item>
           <el-form-item label="SVN Realm"><el-input v-model="cfg.svn.realm" /></el-form-item>
-          <el-form-item v-if="!usingBundle" label="Subversion bin 目录"><el-input v-model="cfg.svn.bin_dir" placeholder="留空使用 PATH" /></el-form-item>
           <el-divider content-position="left">仓库存储目录（修改后需重启生效）</el-divider>
           <el-form-item label="仓库存储目录"><el-input v-model="cfg.storage.repos_dir" placeholder="例如: D:\svn-repos" /></el-form-item>
           <el-form-item label="备份目录"><el-input v-model="cfg.storage.backup_dir" placeholder="例如: D:\svn-backups" /></el-form-item>
           <p class="muted" style="margin-top: 8px; font-size: 12px">仓库存储目录：所有 SVN 仓库数据的根目录。备份目录：自动备份文件的存储位置。修改后需重启服务。</p>
         </el-form>
+      </el-tab-pane>
+
+      <el-tab-pane label="运行组件" name="components">
+        <el-alert type="info" :closable="false" show-icon style="margin-bottom: 16px">
+          <template #title>本程序不内置 Subversion 与 Apache 组件</template>
+          <div style="font-size: 12px; line-height: 1.7">
+            请在下方指定本地已安装的组件路径（Subversion 为包含 svnadmin/svnserve 的 bin 目录，Apache 为安装根目录），
+            也可点击「在线安装」自动下载并安装到该目录；检测到新版时可点击「在线更新」升级到最新版本。
+          </div>
+        </el-alert>
+
+        <div class="toolbar">
+          <el-button icon="Refresh" :loading="checking" @click="checkUpdates">检查最新版本</el-button>
+          <span class="muted" v-if="lastChecked">上次检查：{{ fmtTime(lastChecked) }}</span>
+        </div>
+
+        <div v-for="c in components" :id="'comp-' + c.component" :key="c.component" class="comp-card">
+          <div class="comp-head">
+            <div class="comp-title">
+              <span class="comp-name">{{ c.label }}</span>
+              <el-tag v-if="c.installed" type="success" size="small">已安装 {{ c.local_version }}</el-tag>
+              <el-tag v-else type="danger" size="small">未安装</el-tag>
+              <el-tag v-if="c.update_available" type="warning" size="small">发现新版 {{ c.latest_version }}</el-tag>
+              <el-tag v-else-if="c.installed && c.latest_version" type="info" size="small">已是最新</el-tag>
+            </div>
+            <div class="comp-actions">
+              <el-button size="small" :loading="checking" @click="checkUpdates">重新检测</el-button>
+              <el-button
+                v-if="!c.installed"
+                size="small"
+                type="primary"
+                :loading="busy[c.component]"
+                :disabled="!isAdmin"
+                @click="startTask(c, 'install')"
+              >在线安装</el-button>
+              <el-button
+                v-else-if="c.update_available"
+                size="small"
+                type="warning"
+                :loading="busy[c.component]"
+                :disabled="!isAdmin"
+                @click="startTask(c, 'update')"
+              >在线更新到 {{ c.latest_version }}</el-button>
+            </div>
+          </div>
+
+          <el-form label-width="130px" size="small" style="margin-top: 12px">
+            <el-form-item :label="c.component === 'svn' ? 'Subversion 目录' : 'Apache 根目录'">
+              <el-input
+                :model-value="pathOf(c.component)"
+                :disabled="!isAdmin"
+                :placeholder="c.component === 'svn' ? '例如: D:\\svn-server-next\\data\\runtime\\svn' : '例如: D:\\svn-server-next\\data\\runtime\\apache'"
+                clearable
+                @update:model-value="setPath(c.component, $event)"
+              />
+              <span class="muted" style="display: block; margin-top: 4px">
+                {{ c.component === 'svn'
+                  ? '填写包含 svnadmin、svnserve、svnlook 等可执行文件的目录，也可直接粘贴可执行文件路径（自动识别目录）。留空使用 PATH。'
+                  : '填写 Apache 安装根目录（包含 bin、modules 子目录），也可直接粘贴 httpd 可执行文件路径（自动识别根目录）。' }}
+              </span>
+            </el-form-item>
+            <el-form-item v-if="c.component === 'apache' && cfg.apache.binary" label="httpd 程序">
+              <span class="mono" style="font-size: 12px">{{ cfg.apache.binary }}</span>
+            </el-form-item>
+            <el-form-item v-if="c.component === 'apache'" label="Apache 模块">
+              <span class="muted" style="font-size: 12px">已自动检测 {{ (cfg.apache.modules || []).length }} 个模块</span>
+            </el-form-item>
+          </el-form>
+
+          <div class="comp-meta">
+            <span>安装路径：<span class="mono">{{ c.path || '-' }}</span></span>
+            <span v-if="c.local_version">本地版本：<b>{{ c.local_version }}</b></span>
+            <span v-if="c.latest_version">最新版本：<b>{{ c.latest_version }}</b></span>
+            <span v-if="c.download_size">安装包：{{ fmtSize(c.download_size) }}</span>
+          </div>
+          <div v-if="c.local_error" class="comp-err">本地检测：{{ c.local_error }}</div>
+          <div v-if="c.check_error" class="comp-err">在线检测：{{ c.check_error }}</div>
+
+          <div v-if="c.task" class="comp-task">
+            <el-progress
+              :percentage="c.task.percent || 0"
+              :status="c.task.phase === 'error' ? 'exception' : c.task.phase === 'done' ? 'success' : undefined"
+              :stroke-width="10"
+            />
+            <div class="task-msg" :class="{ err: c.task.phase === 'error' }">{{ c.task.message }}</div>
+          </div>
+        </div>
       </el-tab-pane>
 
       <el-tab-pane label="日志与会话" name="log">
@@ -154,7 +231,7 @@
     </el-tabs>
     </div>
 
-    <div v-if="isAdmin && ['proto', 'log'].includes(tab)" style="margin-top: 16px">
+    <div v-if="isAdmin && ['proto', 'log', 'components'].includes(tab)" style="margin-top: 16px">
       <el-button type="primary" :loading="saving" @click="save">保存并应用</el-button>
       <el-button @click="load">重置</el-button>
     </div>
@@ -162,16 +239,16 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import http, { fmtTime } from '../api'
+import http, { fmtTime, fmtSize } from '../api'
 import { isAdmin } from '../store'
 
+const route = useRoute()
 const tab = ref('proto')
 const cfg = ref(null)
 const configFile = ref('')
-const bundle = ref(null)
-const usingBundle = computed(() => !!bundle.value && !!cfg.value?.svn.use_bundled)
 const modules = ref('')
 const testCmd = ref('')
 const reloadCmd = ref('')
@@ -183,15 +260,33 @@ const logKw = ref('')
 const logLines = ref(500)
 const certs = ref([])
 
+const components = ref([])
+const busy = ref({})
+const checking = ref(false)
+const lastChecked = ref(null)
+let pollTimer = null
+
+// pathOf binds the path field of a component to the matching configuration entry.
+function pathOf(name) {
+  if (!cfg.value) return ''
+  if (name === 'svn') return cfg.value.svn.bin_dir
+  return cfg.value.apache.server_root
+}
+function setPath(name, value) {
+  if (!cfg.value) return
+  if (name === 'svn') cfg.value.svn.bin_dir = value
+  else cfg.value.apache.server_root = value
+}
+
 async function load() {
   const d = await http.get('/system/settings')
   cfg.value = d.config
-  bundle.value = d.bundle
   configFile.value = d.config_file
   modules.value = (d.config.apache.modules || []).map((m) => `${m.name} ${m.file}`).join('\n')
   testCmd.value = (d.config.apache.test_command || []).join(' ')
   reloadCmd.value = (d.config.apache.reload_command || []).join(' ')
-  
+  components.value = d.components || []
+
   // Load certificates for HTTPS selection
   try {
     certs.value = await http.get('/certs')
@@ -199,6 +294,16 @@ async function load() {
     certs.value = []
   }
 }
+
+async function loadComponents() {
+  components.value = await http.get('/system/components')
+  const running = components.value.some((c) => c.task && c.task.running)
+  if (running) startPoll()
+  else stopPoll()
+  const checked = components.value.map((c) => c.latest_version).filter(Boolean)
+  if (checked.length) lastChecked.value = new Date()
+}
+
 const splitCmd = (s) => s.trim().split(/\s+/).filter(Boolean)
 async function save() {
   const c = cfg.value
@@ -210,11 +315,69 @@ async function save() {
     const r = await http.put('/system/settings', c)
     if (r.applied) ElMessage.success('已保存并应用')
     else ElMessageBox.alert(`配置已保存，但服务应用失败：\n${r.error}\n\n原端口：svn ${r.previous_ports.svnserve} / http ${r.previous_ports.http} / https ${r.previous_ports.https}`, '服务应用失败', { type: 'error' })
-    load()
+    await load()
+    await loadComponents()
   } finally {
     saving.value = false
   }
 }
+
+async function checkUpdates() {
+  checking.value = true
+  try {
+    await http.post('/system/components/refresh', { svn_path: pathOf('svn') || '', apache_path: pathOf('apache') || '' })
+    await load()
+    await loadComponents()
+    const updates = components.value.filter((c) => c.update_available)
+    if (updates.length) ElMessage.success(`发现 ${updates.length} 个组件有新版本`)
+    else ElMessage.success('已是最新版本')
+  } finally {
+    checking.value = false
+  }
+}
+
+async function startTask(comp, action) {
+  busy.value[comp.component] = true
+  try {
+    await http.post(`/system/components/${comp.component}/install`, { action, path: pathOf(comp.component) || '' })
+    ElMessage.info(action === 'install' ? `开始在线安装 ${comp.label}` : `开始在线更新 ${comp.label}`)
+    startPoll()
+  } finally {
+    busy.value[comp.component] = false
+  }
+}
+
+function startPoll() {
+  if (pollTimer) return
+  pollTimer = setInterval(async () => {
+    try {
+      const list = await http.get('/system/components')
+      components.value = list
+      const running = list.some((c) => c.task && c.task.running)
+      if (!running) {
+        stopPoll()
+        const failed = list.find((c) => c.task && c.task.phase === 'error')
+        if (failed) ElMessage.error(`${failed.label}: ${failed.task.error || failed.task.message}`)
+        else {
+          const done = list.find((c) => c.task && c.task.phase === 'done')
+          if (done) ElMessage.success(`${done.label} 处理完成`)
+        }
+        // Refresh configuration (paths may have been filled in) and service status.
+        await load()
+      }
+    } catch (e) {
+      stopPoll()
+    }
+  }, 1500)
+}
+
+function stopPoll() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
 async function loadStatus() {
   ;[status.value, alerts.value] = await Promise.all([http.get('/system/status'), http.get('/alerts')])
 }
@@ -233,8 +396,18 @@ async function loadLogs() {
 watch(tab, (t) => {
   if (t === 'status') loadStatus()
   if (t === 'syslog') loadLogs()
+  if (t === 'components') loadComponents()
 })
-onMounted(load)
+onMounted(async () => {
+  const q = route.query.tab
+  if (q && ['proto', 'components', 'log', 'status', 'syslog'].includes(q)) tab.value = q
+  await load()
+  if (tab.value === 'components') await loadComponents()
+  if (route.query.focus) {
+    setTimeout(() => document.getElementById('comp-' + route.query.focus)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 300)
+  }
+})
+onBeforeUnmount(stopPoll)
 </script>
 
 <style scoped>
@@ -284,5 +457,61 @@ onMounted(load)
 .muted {
   color: var(--text-2);
   font-size: 12px;
+}
+.comp-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  background: #fff;
+  max-width: 900px;
+}
+.comp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.comp-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.comp-name {
+  font-size: 15px;
+  font-weight: 700;
+  margin-right: 4px;
+}
+.comp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.comp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--text-2);
+  margin-top: 4px;
+}
+.comp-err {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #d03050;
+  word-break: break-all;
+}
+.comp-task {
+  margin-top: 12px;
+}
+.task-msg {
+  font-size: 12px;
+  color: var(--text-2);
+  margin-top: 6px;
+}
+.task-msg.err {
+  color: #d03050;
 }
 </style>

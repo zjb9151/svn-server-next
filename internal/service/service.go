@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zjb9151/svn-server-next/internal/components"
 	"github.com/zjb9151/svn-server-next/internal/core"
 )
 
@@ -155,6 +156,29 @@ func (m *Manager) Stop() {
 	m.stopApache()
 }
 
+// StopComponent stops the running process of a component so its binaries can be replaced.
+// It is called before an online install/update; Apply() restarts the service afterwards.
+func (m *Manager) StopComponent(name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch name {
+	case "svn":
+		if m.svnserve.running() {
+			slog.Info("停止 svnserve 以安装/更新组件")
+			m.svnserve.stop()
+		}
+		m.svnserve = nil
+		m.svnSig = ""
+	case "apache":
+		if m.apache.running() {
+			slog.Info("停止 Apache 以安装/更新组件")
+			m.stopApache()
+		}
+		m.apache = nil
+		m.apSig = ""
+	}
+}
+
 // svnserve ------------------------------------------------------------------
 
 func (m *Manager) svnserveConf() string { return filepath.Join(m.app.ConfDir(), "svnserve.conf") }
@@ -287,7 +311,7 @@ func (m *Manager) Status() []ProcStatus {
 	sv := ProcStatus{Name: "svnserve", Enabled: cfg.Svnserve.Enabled,
 		Ports: []PortStat{{"svn", cfg.Svnserve.Port, cfg.Svnserve.Enabled && PortOpen(cfg.Svnserve.Port)}}}
 	procInfo(m.svnserve, &sv)
-	
+
 	// First check SVN version detection
 	if v, err := m.app.SVN.Version(); err == nil {
 		sv.Version = v
@@ -300,7 +324,7 @@ func (m *Manager) Status() []ProcStatus {
 			sv.LastError = errMsg + "; " + sv.LastError
 		}
 	}
-	
+
 	// Only set port-listening warning if no other error was recorded
 	if cfg.Svnserve.Enabled && len(sv.Ports) > 0 && sv.Ports[0].Listening && !sv.Running && sv.LastError == "" {
 		sv.Running = true
@@ -315,6 +339,11 @@ func (m *Manager) Status() []ProcStatus {
 	}
 	if cfg.Apache.Mode == "managed" {
 		procInfo(m.apache, &ap)
+		if v, err := components.LocalApacheVersion(m.app.ApacheConfig(cfg).Binary); err == nil {
+			ap.Version = v
+		} else if ap.Enabled && ap.LastError == "" {
+			ap.LastError = "未检测到 Apache: " + err.Error()
+		}
 		// 如果端口在监听但进程记录未运行，标记为运行但添加警告信息
 		if ap.Enabled && len(ap.Ports) > 0 && ap.Ports[0].Listening && !ap.Running {
 			ap.Running = true
@@ -369,7 +398,7 @@ func (m *Manager) ControlService(name, action string) error {
 	defer m.mu.Unlock()
 
 	cfg := m.app.Cfg.Get()
-	
+
 	switch name {
 	case "svnserve":
 		if !cfg.Svnserve.Enabled {

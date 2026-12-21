@@ -1,5 +1,4 @@
 # svn-server-next 主配置文件。Web 页面保存设置时会重写此文件。
-# 注意：路径可以是相对路径（相对于程序运行目录）或绝对路径。
 server:
     listen: :8080
     session_timeout_minutes: 120
@@ -7,22 +6,21 @@ server:
     public_host: ""
 log:
     level: info
-    file: data/logs/svn-server-next.log
+    file: C:\Projects\svn-server-next\data\logs\svn-server-next.log
     max_size_mb: 50
     max_backups: 10
     max_age_days: 30
 storage:
-    data_dir: data
-    repos_dir: data/repos
-    backup_dir: data/backups
-    cert_dir: data/certs
-    secret_dir: data/secrets
+    data_dir: C:\Projects\svn-server-next\data
+    repos_dir: C:\Projects\svn-server-next\data\repos
+    backup_dir: C:\Projects\svn-server-next\data\backups
+    cert_dir: C:\Projects\svn-server-next\data\certs
+    secret_dir: C:\Projects\svn-server-next\data\secrets
 database:
     driver: sqlite
-    dsn: data/svn-server-next.db
+    dsn: C:\Projects\svn-server-next\data\svn-server-next.db
 svn:
-    use_bundled: true
-    bin_dir: ""
+    bin_dir: C:\Projects\svn-server-next\data\runtime\8aed38777939\svn
     realm: svn-server-next
 svnserve:
     enabled: true
@@ -37,12 +35,46 @@ apache:
     server_name: localhost
     location_path: /svn
     mode: managed
-    binary: httpd
-    server_root: ""
-    modules: []
+    binary: C:\Projects\svn-server-next\data\runtime\apache\bin\httpd.exe
+    server_root: C:\Projects\svn-server-next\data\runtime\apache
+    modules:
+        - name: authn_core_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_authn_core.so
+        - name: authn_file_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_authn_file.so
+        - name: authz_core_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_authz_core.so
+        - name: authz_user_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_authz_user.so
+        - name: auth_basic_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_auth_basic.so
+        - name: authn_socache_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_authn_socache.so
+        - name: alias_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_alias.so
+        - name: mime_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_mime.so
+        - name: log_config_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_log_config.so
+        - name: setenvif_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_setenvif.so
+        - name: socache_shmcb_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_socache_shmcb.so
+        - name: ssl_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_ssl.so
+        - name: rewrite_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_rewrite.so
+        - name: dav_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_dav.so
+        - name: dav_svn_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_dav_svn.so
+        - name: authz_svn_module
+          file: C:\Projects\svn-server-next\data\runtime\apache\modules\mod_authz_svn.so
     include_file: ""
     reload_command: []
     test_command: []
+components:
+    download_mirror: ""
 runtime:
     run_user: ""
     run_group: ""

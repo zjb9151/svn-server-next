@@ -18,7 +18,7 @@
     </div>
     <div class="panel" style="padding: 0; overflow: hidden">
       <el-table :data="accounts">
-        <el-table-column label="账户名称" min-width="200">
+        <el-table-column label="账户名称" min-width="180">
           <template #default="{ row }">
             <div class="who">
               <span class="avatar">{{ row.username[0].toUpperCase() }}</span>
@@ -30,7 +30,7 @@
           </template>
         </el-table-column>
         <el-table-column label="账户类型" width="130"><template #default><span class="chip brand">SVN 客户端</span></template></el-table-column>
-        <el-table-column label="用户组" min-width="160">
+        <el-table-column label="用户组" min-width="120">
           <template #default="{ row }">
             <span v-for="g in row.groups" :key="g.id" class="chip" style="margin-right: 4px">@{{ g.name }}</span>
             <span v-if="!row.groups?.length" class="muted">—</span>
@@ -40,12 +40,11 @@
           <template #default="{ row }"><span class="chip" :class="row.enabled ? 'ok' : ''">{{ row.enabled ? '已启用' : '已停用' }}</span></template>
         </el-table-column>
         <el-table-column label="密码修改时间" width="170"><template #default="{ row }">{{ fmtTime(row.password_at) }}</template></el-table-column>
-        <el-table-column label="操作" width="230" align="right" v-if="isAdmin">
+        <el-table-column label="操作" width="200" align="right" v-if="isAdmin">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openAcc(row, true)">修改密码</el-button>
             <el-button link type="primary" @click="openAcc(row)">编辑</el-button>
             <el-button link type="primary" @click="toggleAcc(row)">{{ row.enabled ? '停用' : '启用' }}</el-button>
-            <el-button link type="danger" @click="removeAcc(row)">删除账户</el-button>
+            <el-button link type="danger" @click="removeAcc(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -92,13 +91,12 @@
       </el-table>
     </div>
 
-  <el-dialog v-model="accDlg" :title="acc.pwOnly ? `修改密码 · ${acc.username}` : acc.id ? '编辑账户' : '新建账户'" width="500px">
+  <el-dialog v-model="accDlg" :title="acc.id ? '编辑账户' : '新建账户'" width="500px">
     <el-form :model="acc" label-width="80px">
-      <el-form-item v-if="!acc.pwOnly" label="用户名"><el-input v-model="acc.username" :disabled="!!acc.id" /></el-form-item>
-      <el-form-item :label="acc.pwOnly ? '新密码' : '密码'">
-        <el-input v-model="acc.password" type="password" show-password :placeholder="acc.pwOnly ? '至少 8 位' : acc.id ? '留空则不修改' : '至少 8 位'" />
+      <el-form-item label="用户名"><el-input v-model="acc.username" :disabled="!!acc.id" /></el-form-item>
+      <el-form-item label="密码">
+        <el-input v-model="acc.password" type="password" show-password :placeholder="acc.id ? '留空则不修改' : '至少 8 位'" />
       </el-form-item>
-      <template v-if="!acc.pwOnly">
       <el-form-item label="姓名"><el-input v-model="acc.full_name" /></el-form-item>
       <el-form-item label="邮箱"><el-input v-model="acc.email" /></el-form-item>
       <el-form-item label="分组">
@@ -108,7 +106,6 @@
       </el-form-item>
       <el-form-item label="启用"><el-switch v-model="acc.enabled" /></el-form-item>
       <el-form-item label="备注"><el-input v-model="acc.remark" /></el-form-item>
-      </template>
     </el-form>
     <template #footer>
       <el-button @click="accDlg = false">取消</el-button>
@@ -196,14 +193,13 @@ const loadAccounts = async () => (accounts.value = await http.get('/accounts', {
 const loadGroups = async () => (groups.value = await http.get('/groups'))
 const loadAdmins = async () => (admins.value = await http.get('/admins'))
 
-function openAcc(row, pwOnly = false) {
+function openAcc(row) {
   Object.assign(acc, row
-    ? { id: row.id, username: row.username, password: '', full_name: row.full_name, email: row.email, remark: row.remark, enabled: row.enabled, group_ids: row.groups.map((g) => g.id), pwOnly }
-    : { pwOnly: false, id: 0, username: '', password: '', full_name: '', email: '', remark: '', enabled: true, group_ids: [] })
+    ? { id: row.id, username: row.username, password: '', full_name: row.full_name, email: row.email, remark: row.remark, enabled: row.enabled, group_ids: (row.groups || []).map((g) => g.id) }
+    : { id: 0, username: '', password: '', full_name: '', email: '', remark: '', enabled: true, group_ids: [] })
   accDlg.value = true
 }
 async function saveAcc() {
-  if (acc.pwOnly && !acc.password) return ElMessage.warning('请输入新密码')
   if (acc.id) await http.put(`/accounts/${acc.id}`, acc)
   else await http.post('/accounts', acc)
   ElMessage.success('已保存，svn:// 与 http(s) 同步生效')
@@ -212,7 +208,7 @@ async function saveAcc() {
   loadGroups()
 }
 async function toggleAcc(row) {
-  await http.put(`/accounts/${row.id}`, { username: row.username, full_name: row.full_name, email: row.email, remark: row.remark, enabled: !row.enabled, group_ids: row.groups.map((g) => g.id) })
+  await http.put(`/accounts/${row.id}`, { username: row.username, full_name: row.full_name, email: row.email, remark: row.remark, enabled: !row.enabled, group_ids: (row.groups || []).map((g) => g.id) })
   loadAccounts()
 }
 async function removeAcc(row) {

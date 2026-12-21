@@ -24,27 +24,28 @@
       <div class="panel stat">
         <div style="min-width: 0">
           <div class="stat-k">连接协议</div>
-          <div class="stat-v small">
-            <span v-if="baseURL" style="line-height: 1.6">
-              <span v-for="(p, i) in baseURL.split(' | ')" :key="i" style="display: block">{{ p }}</span>
-            </span>
-            <span v-else>未启用</span>
+          <div v-if="baseProtocols.length" class="stat-v small base-proto">
+            <div v-for="(p, i) in baseProtocols" :key="i" class="base-proto-row" :title="p.label + ': ' + p.addr">
+              <span class="protocol-dot" :class="`dot-${p.label}`"></span>
+              <span class="base-proto-addr mono">{{ p.addr }}</span>
+            </div>
           </div>
+          <div v-else class="stat-v small"><span>未启用</span></div>
         </div>
         <div class="icon-tile yellow"><el-icon><Link /></el-icon></div>
       </div>
     </div>
 
     <div class="panel root-bar">
-      <div>
+      <div class="root-info">
         <div class="stat-k">仓库存储目录</div>
         <span class="chip mono">{{ reposDir || '-' }}</span>
       </div>
-      <span class="spacer" />
       <div v-if="svnPort" class="port">
-        <div class="stat-k">SVN 端口</div>
+        <span class="stat-k">SVN 端口</span>
         <b class="mono">{{ svnPort }}</b>
       </div>
+      <span class="spacer" />
       <el-button v-if="isAdmin" plain size="small" @click="$router.push('/settings')">修改存储目录 →</el-button>
     </div>
 
@@ -70,11 +71,11 @@
         <router-link :to="`/repos/${r.id}`" class="repo-name">{{ r.name }}</router-link>
         <div class="repo-desc">{{ r.description || 'SUBVERSION REPOSITORY' }}</div>
         <div class="addr">
-          <div v-if="getProtocolLines(r).length" style="line-height: 1.8">
-            <div v-for="(p, i) in getProtocolLines(r)" :key="i" style="display: flex; align-items: center; gap: 6px; margin-bottom: 2px">
+          <div v-if="getProtocolLines(r).length" class="repo-proto">
+            <div v-for="(p, i) in getProtocolLines(r)" :key="i" class="repo-proto-row" :title="`${p.label}://${p.value.split('://')[1]}`">
               <span class="protocol-dot" :class="`dot-${p.label}`"></span>
-              <span style="flex: 1; font-family: monospace; font-size: 12px; overflow: hidden; text-overflow: ellipsis">{{ p.label }}://{{ p.value.split('://')[1] }}</span>
-              <el-icon class="copy-icon" @click="copy(p.label + '://' + p.value.split('://')[1])"><CopyDocument /></el-icon>
+              <span class="repo-proto-addr">{{ p.label }}://{{ p.value.split('://')[1] }}</span>
+              <el-icon class="copy-icon" @click="copy(`${p.label}://${p.value.split('://')[1]}`)"><CopyDocument /></el-icon>
             </div>
           </div>
           <span v-else>未开放访问协议</span>
@@ -205,24 +206,19 @@ const shown = computed(() => {
   return k ? list.value.filter((r) => r.name.toLowerCase().includes(k) || (r.description || '').toLowerCase().includes(k)) : list.value
 })
 const svnPort = computed(() => ui.services.find((s) => s.name === 'svnserve' && s.enabled)?.ports?.[0]?.port)
-const baseURL = computed(() => {
+// Base URLs of the enabled protocols, each rendered with a coloured dot instead of "svn:"/"http:" text.
+const baseProtocols = computed(() => {
   const r = list.value.find((x) => x.svn_url || x.http_url || x.https_url)
-  if (!r) return ''
-  
-  const protocols = []
-  if (r.svn_url) {
-    const u = r.svn_url.slice(0, r.svn_url.length - r.name.length - 1)
-    protocols.push(`svn: ${u}`)
+  if (!r) return []
+  const out = []
+  for (const [label, url] of [
+    ['svn', r.svn_url],
+    ['http', r.http_url],
+    ['https', r.https_url],
+  ]) {
+    if (url) out.push({ label, addr: url.slice(0, url.length - r.name.length - 1) })
   }
-  if (r.http_url) {
-    const u = r.http_url.slice(0, r.http_url.length - r.name.length - 1)
-    protocols.push(`http: ${u}`)
-  }
-  if (r.https_url) {
-    const u = r.https_url.slice(0, r.https_url.length - r.name.length - 1)
-    protocols.push(`https: ${u}`)
-  }
-  return protocols.join(' | ')
+  return out
 })
 
 const getProtocolLines = (r) => {
@@ -395,6 +391,28 @@ onMounted(async () => {
   font-size: 15px;
   line-height: 1.6;
 }
+.base-proto {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.base-proto-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.base-proto-row .protocol-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+}
+.base-proto-addr {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .icon-tile.green {
   background: #e6f8ee;
   color: #18a35c;
@@ -412,14 +430,45 @@ onMounted(async () => {
   border-left: 3px solid var(--brand);
   padding: 14px 20px;
 }
+.root-info {
+  min-width: 0;
+  flex: 0 1 auto;
+}
 .root-bar .stat-k {
   margin-bottom: 4px;
 }
 .addr {
-  font-size: 12px;
-  color: var(--text-2);
-  line-height: 1.6;
+  display: block;
   margin: 8px 0 12px;
+  padding: 8px 10px;
+}
+.repo-proto {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.repo-proto-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  line-height: 1.6;
+}
+.repo-proto-row .protocol-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  overflow: visible;
+}
+.repo-proto-addr {
+  flex: 1;
+  min-width: 0;
+  font-family: Consolas, 'JetBrains Mono', Menlo, monospace;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .copy-icon {
   cursor: pointer;
@@ -445,8 +494,19 @@ onMounted(async () => {
   background: #d39b00;
 }
 .port {
-  text-align: right;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  text-align: left;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding-left: 20px;
+  border-left: 1px solid var(--line);
 }
+.port .stat-k {
+  margin-bottom: 0;
+}
+
 .spacer {
   flex: 1;
 }

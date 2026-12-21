@@ -1,5 +1,5 @@
-﻿# Builds a single self-contained svn-server-next program for the target platform:
-# frontend + third_party/<GOOS>-<GOARCH> components embedded into the binary.
+﻿# Builds svn-server-next program for the target platform:
+# frontend is embedded, third_party components are NOT embedded (user configures paths).
 # Usage: scripts\build.ps1 [-GOOS windows|linux] [-GOARCH amd64|arm64] [-Version x.y.z]
 param(
     [string]$GOOS = 'windows',
@@ -11,21 +11,10 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $platform = "$GOOS-$GOARCH"
 
-# 1. Pack third_party/<platform> into the embed directory (only the target platform is embedded).
-$assets = Join-Path $root 'internal\bundle\assets'
-New-Item -ItemType Directory -Force $assets | Out-Null
-Get-ChildItem $assets -Filter 'runtime-*.zip' | Remove-Item
-$src = Join-Path $root "third_party\$platform"
-if (Test-Path (Join-Path $src 'bundle.json')) {
-    $zip = Join-Path $assets "runtime-$platform.zip"
-    & tar.exe -a -c -f $zip -C $src *   # bsdtar writes zip entries with forward slashes
-    if ($LASTEXITCODE -ne 0) { throw '打包第三方组件失败' }
-    Write-Host ("已内置第三方组件 {0} ({1:N1} MB)" -f $platform, ((Get-Item $zip).Length / 1MB))
-} else {
-    Write-Warning "third_party\$platform 不存在，程序将不内置 Subversion/Apache，运行时使用系统安装的版本"
-}
+# Skip bundling third_party components (removed - components are now user-configured)
+# The build will NOT embed runtime-*.zip, components must be installed separately
 
-# 2. Frontend.
+# 1. Frontend.
 if (-not $SkipWeb) {
     Push-Location (Join-Path $root 'web')
     try {
@@ -34,7 +23,7 @@ if (-not $SkipWeb) {
     } finally { Pop-Location }
 }
 
-# 3. Single binary.
+# 2. Binary (no embedded runtime).
 $out = Join-Path $root "dist\svn-server-next-$platform"
 if ($GOOS -eq 'windows') { $out += '.exe' }
 Push-Location $root
@@ -47,3 +36,4 @@ try {
     Pop-Location
 }
 Write-Host ("已生成 {0} ({1:N1} MB)" -f $out, ((Get-Item $out).Length / 1MB))
+Write-Host "注意: 本程序不内置 Subversion/Apache 组件，请在系统设置中配置本地组件路径，或使用在线安装功能。"

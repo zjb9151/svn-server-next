@@ -46,7 +46,7 @@ type SvnAccount struct {
 	PasswordAt   *time.Time `json:"password_at"`
 	LastLoginAt  *time.Time `json:"last_login_at"`
 	Remark       string     `gorm:"size:255" json:"remark"`
-	Groups       []SvnGroup `gorm:"many2many:svn_group_member;" json:"groups,omitempty"`
+	Groups       []SvnGroup `gorm:"many2many:svn_group_member;" json:"groups"`
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
 }
@@ -57,7 +57,7 @@ type SvnGroup struct {
 	ID          uint         `gorm:"primaryKey" json:"id"`
 	Name        string       `gorm:"size:64;uniqueIndex;not null" json:"name"`
 	Description string       `gorm:"size:255" json:"description"`
-	Members     []SvnAccount `gorm:"many2many:svn_group_member;" json:"members,omitempty"`
+	Members      []SvnAccount `gorm:"many2many:svn_group_member;" json:"members"`
 	CreatedAt   time.Time    `json:"created_at"`
 	UpdatedAt   time.Time    `json:"updated_at"`
 }
