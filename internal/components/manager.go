@@ -17,12 +17,12 @@ import (
 	"github.com/zjb9151/svn-server-next/internal/config"
 )
 
-// Task describes an in-flight or finished install/update job.
+// Task describes an in-flight or finished install/update/uninstall job.
 type Task struct {
 	Component  string     `json:"component"`
-	Action     string     `json:"action"` // install | update
+	Action     string     `json:"action"` // install | update | uninstall
 	Running    bool       `json:"running"`
-	Phase      string     `json:"phase"` // download | extract | verify | done
+	Phase      string     `json:"phase"` // download | extract | verify | uninstall | done
 	Percent    int        `json:"percent"`
 	Message    string     `json:"message"`
 	Error      string     `json:"error,omitempty"`
@@ -39,6 +39,7 @@ type Status struct {
 	LocalVersion    string `json:"local_version"`
 	LatestVersion   string `json:"latest_version"`
 	UpdateAvailable bool   `json:"update_available"`
+	Uninstallable   bool   `json:"uninstallable"`
 	DownloadURL     string `json:"download_url,omitempty"`
 	DownloadSize    int64  `json:"download_size,omitempty"`
 	LocalError      string `json:"local_error,omitempty"`
@@ -54,8 +55,8 @@ type Manager struct {
 	mu         sync.Mutex
 	tasks      map[string]*Task
 	refreshing bool
-	before     func(name string)
-	after      func(name string)
+	before     func(name, action string)
+	after      func(name, action string)
 
 	localMu    sync.Mutex
 	localCache map[string]localVersion
@@ -71,12 +72,13 @@ func NewManager(cfg *config.Store, checker *Checker) *Manager {
 	return &Manager{cfg: cfg, checker: checker, tasks: map[string]*Task{}, localCache: map[string]localVersion{}}
 }
 
-// SetBeforeInstall registers a callback invoked before a component is installed/updated
-// (used to stop the running service so Windows does not lock the executables).
-func (m *Manager) SetBeforeInstall(fn func(name string)) { m.before = fn }
+// SetBeforeInstall registers a callback invoked before a component is installed, updated
+// or uninstalled (used to stop the running service so Windows does not lock the executables).
+func (m *Manager) SetBeforeInstall(fn func(name, action string)) { m.before = fn }
 
-// SetAfterInstall registers a callback invoked after a component is installed/updated.
-func (m *Manager) SetAfterInstall(fn func(name string)) { m.after = fn }
+// SetAfterInstall registers a callback invoked after a component is installed, updated
+// or uninstalled.
+func (m *Manager) SetAfterInstall(fn func(name, action string)) { m.after = fn }
 
 // Checker exposes the latest-version cache.
 func (m *Manager) Checker() *Checker { return m.checker }
@@ -115,6 +117,16 @@ func exeName(base string) string {
 	return base
 }
 
+// systemApacheBinary returns the httpd/apache2 found on PATH, or "" when none is installed.
+func systemApacheBinary() string {
+	for _, name := range []string{"apache2", "httpd"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
 // Local versions -------------------------------------------------------------
 
 var apacheVerRe = regexp.MustCompile(`Apache/(\d+\.\d+(?:\.\d+)?)`)
@@ -125,7 +137,7 @@ func LocalSVNVersion(binDir string) (string, error) {
 	if binDir != "" {
 		bin = filepath.Join(binDir, bin)
 		if _, err := os.Stat(bin); err != nil {
-			return "", fmt.Errorf("未找到 %s", bin)
+			return "", fmt.Errorf("未找到 %s（该目录中没有 svnadmin，请在系统设置中修改 Subversion 目录或重新在线安装）", bin)
 		}
 	} else if p, err := exec.LookPath(bin); err == nil {
 		bin = p
@@ -167,7 +179,11 @@ func LocalApacheVersion(binary string) (string, error) {
 	if m := apacheVerRe.FindStringSubmatch(string(out)); m != nil {
 		return m[1], nil
 	}
-	return "", fmt.Errorf("无法解析 Apache 版本: %s", strings.TrimSpace(string(out)))
+	trimmed := strings.TrimSpace(string(out))
+	if trimmed == "" {
+		return "", fmt.Errorf("执行 %s -v 无输出（该文件可能不是 Apache 程序）", bin)
+	}
+	return "", fmt.Errorf("无法解析 Apache 版本: %s", trimmed)
 }
 
 func (m *Manager) cachedLocal(name string, fn func() (string, error)) (string, error) {
@@ -201,12 +217,23 @@ func (m *Manager) Status(name string) Status {
 		}
 		v, err := m.cachedLocal(SVN, func() (string, error) { return LocalSVNVersion(dir) })
 		if err != nil {
+			// 配置的目录可能不存在或只是空壳（在线安装中断、目录被清理）：回退到 PATH 中
+			// 真正可用的副本，避免把可用的安装误报成“未找到”。
+			if alt := config.FallbackSVNBinDir(dir); alt != dir {
+				if av, aerr := m.cachedLocal(SVN+"@path", func() (string, error) { return LocalSVNVersion(alt) }); aerr == nil {
+					v, err, dir = av, nil, alt
+				}
+			}
+		}
+		if err != nil {
 			st.LocalError = err.Error()
 		} else {
 			st.Installed = true
 			st.LocalVersion = v
 			if found := svnAdminPath(dir); found != "" {
 				st.Path = filepath.Dir(found)
+			} else {
+				st.Path = dir
 			}
 		}
 	case Apache:
@@ -217,6 +244,17 @@ func (m *Manager) Status(name string) Status {
 			st.Path = ac.ServerRoot
 		}
 		v, err := m.cachedLocal(Apache, func() (string, error) { return LocalApacheVersion(ac.Binary) })
+		if err != nil {
+			// 同 Subversion：配置的路径失效时报告系统里真正可用的 Apache。
+			if alt := systemApacheBinary(); alt != "" && alt != ac.Binary {
+				if av, aerr := m.cachedLocal(Apache+"@path", func() (string, error) { return LocalApacheVersion(alt) }); aerr == nil {
+					v, err = av, nil
+					if root := config.ApacheRootFor(alt); root != "" {
+						st.Path = root
+					}
+				}
+			}
+		}
 		if err != nil {
 			st.LocalError = err.Error()
 		} else {
@@ -233,6 +271,12 @@ func (m *Manager) Status(name string) Status {
 	}
 	if st.Installed && st.LatestVersion != "" && compareVersions(st.LocalVersion, st.LatestVersion) < 0 {
 		st.UpdateAvailable = true
+	}
+	// Only an installation this program manages can be uninstalled: a component found
+	// via PATH (e.g. TortoiseSVN's bin dir) is not ours to delete.
+	if st.Installed {
+		_, err := m.planUninstall(name)
+		st.Uninstallable = err == nil
 	}
 	m.mu.Lock()
 	if t, ok := m.tasks[name]; ok {
@@ -342,12 +386,13 @@ func (m *Manager) progress(name string, pct int, phase, msg string) {
 	})
 }
 
-// Start launches an install (action=install) or update (action=update) for the component.
+// Start launches an install (action=install), update (action=update) or uninstall
+// (action=uninstall) for the component.
 func (m *Manager) Start(name, action string) error {
 	if name != SVN && name != Apache {
 		return fmt.Errorf("未知组件: %s", name)
 	}
-	if action != "install" && action != "update" {
+	if action != "install" && action != "update" && action != "uninstall" {
 		return fmt.Errorf("未知操作: %s", action)
 	}
 	m.mu.Lock()
@@ -360,17 +405,38 @@ func (m *Manager) Start(name, action string) error {
 	m.mu.Unlock()
 
 	go func() {
-		slog.Info("开始组件安装/更新", "component", name, "action", action)
-		// Stop the running service first: on Windows a running svnserve/httpd locks its executables.
-		if m.before != nil {
-			m.before(name)
+		var (
+			err   error
+			plan  uninstallPlan
+			setup = true
+		)
+		if action == "uninstall" {
+			// Validate before touching anything: an impossible or unsafe uninstall must
+			// fail fast without stopping a running service.
+			if plan, err = m.planUninstall(name); err != nil {
+				setup = false
+			}
 		}
-		var err error
-		switch name {
-		case SVN:
-			err = m.installSVN(action)
-		case Apache:
-			err = m.installApache(action)
+		if setup {
+			if action == "uninstall" {
+				slog.Info("开始卸载组件", "component", name, "dir", plan.dir)
+			} else {
+				slog.Info("开始组件安装/更新", "component", name, "action", action)
+			}
+			// Stop the running service first: on Windows a running svnserve/httpd locks its executables.
+			if m.before != nil {
+				m.before(name, action)
+			}
+			switch {
+			case action == "uninstall" && name == SVN:
+				err = m.uninstallSVN(plan)
+			case action == "uninstall" && name == Apache:
+				err = m.uninstallApache(plan)
+			case name == SVN:
+				err = m.installSVN(action)
+			case name == Apache:
+				err = m.installApache(action)
+			}
 		}
 		now := time.Now()
 		m.mu.Lock()
@@ -383,23 +449,53 @@ func (m *Manager) Start(name, action string) error {
 		} else {
 			t.Percent = 100
 			t.Phase = "done"
-			t.Message = "完成"
+			if action == "uninstall" {
+				t.Message = "已卸载"
+			} else {
+				t.Message = "完成"
+			}
 		}
 		m.mu.Unlock()
 		if err != nil {
-			slog.Error("组件安装/更新失败", "component", name, "err", err)
+			slog.Error("组件操作失败", "component", name, "action", action, "err", err)
 			return
 		}
-		slog.Info("组件安装/更新完成", "component", name)
+		slog.Info("组件操作完成", "component", name, "action", action)
 		m.localMu.Lock()
-		delete(m.localCache, name)
+		for k := range m.localCache {
+			if k == name || strings.HasPrefix(k, name+"@") {
+				delete(m.localCache, k)
+			}
+		}
 		m.localMu.Unlock()
-		m.persistPaths(name)
+		if action == "uninstall" {
+			m.clearPaths(name)
+		} else {
+			m.persistPaths(name)
+		}
 		if m.after != nil {
-			m.after(name)
+			m.after(name, action)
 		}
 	}()
 	return nil
+}
+
+// clearPaths drops the configured component path after an uninstall so the component is
+// reported as not installed and a later online install starts from a clean state.
+func (m *Manager) clearPaths(name string) {
+	_, err := m.cfg.Update(func(c *config.Config) {
+		switch name {
+		case SVN:
+			c.SVN.BinDir = ""
+		case Apache:
+			c.Apache.ServerRoot = ""
+			c.Apache.Binary = ""
+			c.Apache.Modules = nil
+		}
+	})
+	if err != nil {
+		slog.Warn("清除组件路径失败", "component", name, "err", err)
+	}
 }
 
 // persistPaths writes the default installation directory into the configuration when it was empty.

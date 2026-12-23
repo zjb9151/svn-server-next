@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,6 +58,7 @@ func startProc(name, logFile string, uid, gid int, setUser bool, bin string, arg
 		lf.Close()
 		return nil, fmt.Errorf("启动 %s 失败: %w", name, err)
 	}
+	attachProc(cmd)
 	p := &proc{name: name, cmd: cmd, done: make(chan struct{}), started: time.Now(), logFile: logFile}
 	go func() {
 		err := cmd.Wait()
@@ -84,12 +86,29 @@ func (p *proc) stop() {
 
 // waitPort waits until the port accepts connections, the process exits, or timeout.
 func waitPort(p *proc, port int, timeout time.Duration) error {
+	return waitPortHost(p, "127.0.0.1", port, timeout)
+}
+
+// waitPortHost waits until host:port accepts connections, the process exits, or timeout.
+func waitPortHost(p *proc, host string, port int, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	for {
 		if !p.running() {
 			return fmt.Errorf("%s 启动后立即退出: %s，详见 %s", p.name, p.lastErr, p.logFile)
 		}
-		if PortOpen(port) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		// Bound each probe by the remaining budget so a black-holed address cannot
+		// stretch a single wait past its timeout.
+		if dialOpenWithin(host, port, remaining) {
+			// Confirm the listener is our freshly started child and not a stale process
+			// that happens to hold the port: a bind failure makes the child exit at once.
+			time.Sleep(300 * time.Millisecond)
+			if !p.running() {
+				return fmt.Errorf("%s 启动后立即退出: %s，详见 %s", p.name, p.lastErr, p.logFile)
+			}
 			return nil
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -98,12 +117,171 @@ func waitPort(p *proc, port int, timeout time.Duration) error {
 }
 
 func PortOpen(port int) bool {
-	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
+	return dialOpen("127.0.0.1", port)
+}
+
+// dialOpen reports whether a TCP connection to host:port succeeds. Wildcard listen
+// addresses are probed through the corresponding loopback address. When both loopback
+// families may answer, both are probed concurrently so an unavailable or black-holed
+// IPv6 stack cannot delay detection of an IPv4 listener.
+func dialOpen(host string, port int) bool {
+	return dialOpenWithin(host, port, time.Second)
+}
+
+func dialOpenWithin(host string, port int, timeout time.Duration) bool {
+	if port <= 0 || port > 65535 || timeout <= 0 {
+		return false
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	switch host {
+	case "", "0.0.0.0":
+		return dialHost("127.0.0.1", port, timeout)
+	case "::":
+		return dialAny([]string{"::1", "127.0.0.1"}, port, timeout)
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		if ip.To4() != nil {
+			return dialHost("127.0.0.1", port, timeout)
+		}
+		return dialAny([]string{"::1", "127.0.0.1"}, port, timeout)
+	}
+	return dialHost(host, port, timeout)
+}
+
+// dialAny reports whether any host accepts a connection on port. Probes run concurrently
+// so a slow or unreachable family does not block the other one; the first success ends
+// the wait immediately.
+func dialAny(hosts []string, port int, timeout time.Duration) bool {
+	if len(hosts) == 1 {
+		return dialHost(hosts[0], port, timeout)
+	}
+	ch := make(chan bool, len(hosts))
+	for _, h := range hosts {
+		go func(host string) { ch <- dialHost(host, port, timeout) }(h)
+	}
+	for left := len(hosts); left > 0; left-- {
+		if <-ch {
+			return true
+		}
+	}
+	return false
+}
+
+func dialHost(host string, port int, timeout time.Duration) bool {
+	if port <= 0 || port > 65535 || timeout <= 0 {
+		return false
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
 	if err != nil {
 		return false
 	}
 	c.Close()
 	return true
+}
+
+// isSvnserveProcess reports whether pid belongs to an svnserve executable (svnserve,
+// svnserve.exe, or a wrapper script named svnserve).
+func isSvnserveProcess(pid int) bool {
+	name := strings.ToLower(processName(pid))
+	return name == "svnserve" || name == "svnserve.exe" || strings.HasPrefix(name, "svnserve")
+}
+
+// svnserveProcs returns the PIDs listening on port that belong to svnserve itself, i.e.
+// stale instances left behind by a previous run of this server rather than a third-party
+// program that happens to use the same port.
+func svnserveProcs(port int) []int {
+	var pids []int
+	for _, pid := range portListeners(port) {
+		if isSvnserveProcess(pid) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+// freeSvnservePort clears a port that is still held by a stale svnserve instance. It
+// returns nil once the port is free, or an error when another program owns it.
+func freeSvnservePort(host string, port int) error {
+	if !dialOpen(host, port) {
+		return nil
+	}
+	if pids := svnserveProcs(port); len(pids) > 0 {
+		slog.Warn("端口仍被残留的 svnserve 占用，正在清理", "port", port, "pids", pids)
+		for _, pid := range pids {
+			killPID(pid)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if !dialOpen(host, port) && len(svnserveProcs(port)) == 0 {
+				return nil
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if len(svnserveProcs(port)) > 0 {
+			return fmt.Errorf("svnserve 端口 %d 已被残留的 svnserve 进程占用（PID %v），且无法结束该进程", port, pids)
+		}
+		return nil
+	}
+	desc := ""
+	if listeners := portListeners(port); len(listeners) > 0 {
+		if name := processName(listeners[0]); name != "" {
+			desc = fmt.Sprintf("（%s, PID %d）", name, listeners[0])
+		} else {
+			desc = fmt.Sprintf("（PID %d）", listeners[0])
+		}
+	} else {
+		desc = "（占用进程未知，可能属于其它用户）"
+	}
+	return fmt.Errorf("svnserve 端口 %d 已被其它程序占用%s", port, desc)
+}
+
+// listenHostFromArgs extracts --listen-host from svnserve arguments (defaults to loopback).
+func listenHostFromArgs(args []string) string {
+	for i, a := range args {
+		if a == "--listen-host" && i+1 < len(args) {
+			return args[i+1]
+		}
+		if v, okk := strings.CutPrefix(a, "--listen-host="); okk && v != "" {
+			return v
+		}
+	}
+	return "127.0.0.1"
+}
+
+// svnserveListenPort extracts --listen-port from svnserve arguments, falling back to
+// fallback when the flag is absent or carries an invalid port. Passing 0 to waitPortHost
+// would make a perfectly healthy svnserve look like it never started listening.
+func svnserveListenPort(args []string, fallback int) int {
+	for i, a := range args {
+		v := ""
+		if a == "--listen-port" && i+1 < len(args) {
+			v = args[i+1]
+		} else if rest, okk := strings.CutPrefix(a, "--listen-port="); okk {
+			v = rest
+		}
+		if v == "" {
+			continue
+		}
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 65535 {
+			return n
+		}
+	}
+	if fallback > 0 && fallback <= 65535 {
+		return fallback
+	}
+	return 3690
+}
+
+// executablePresent reports whether path (or a bare command name on PATH) resolves to a file.
+func executablePresent(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	if p, err := exec.LookPath(path); err == nil {
+		path = p
+	}
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
 }
 
 type Manager struct {
@@ -116,6 +294,8 @@ type Manager struct {
 	apache    *proc
 	apSig     string
 	apacheErr string
+
+	loginLogs loginLogScanner
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -210,8 +390,18 @@ func (m *Manager) applySvnserve() error {
 	if err := os.MkdirAll(cfg.Storage.ReposDir, 0o755); err != nil {
 		return err
 	}
+	svnLog := filepath.Join(m.logDir(), svnserveAccessLogName)
+	if err := os.MkdirAll(filepath.Dir(svnLog), 0o755); err != nil {
+		return err
+	}
+	// svnserve opens --log-file itself after dropping privileges to run_user, so make
+	// sure the file already exists with the right owner before starting it.
+	if f, err := os.OpenFile(svnLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+		_ = f.Close()
+		m.app.Chown(svnLog, false)
+	}
 	args := []string{"-d", "--foreground", "-r", cfg.Storage.ReposDir, "--config-file", m.svnserveConf(),
-		"--listen-port", strconv.Itoa(cfg.Svnserve.Port)}
+		"--listen-port", strconv.Itoa(cfg.Svnserve.Port), "--log-file", svnLog}
 	if cfg.Svnserve.ListenHost != "" {
 		args = append(args, "--listen-host", cfg.Svnserve.ListenHost)
 	}
@@ -241,24 +431,16 @@ func (m *Manager) applySvnserve() error {
 func (m *Manager) startSvnserve(args []string) error {
 	uid, gid, setUser := m.app.RunIDs()
 	var err error
-	for i, a := range args {
-		if a == "--listen-port" && i+1 < len(args) {
-			if pt, _ := strconv.Atoi(args[i+1]); PortOpen(pt) {
-				return fmt.Errorf("svnserve 端口 %d 已被其它程序占用", pt)
-			}
-		}
+	port := svnserveListenPort(args, m.app.Cfg.Get().Svnserve.Port)
+	host := listenHostFromArgs(args)
+	if err := freeSvnservePort(host, port); err != nil {
+		return err
 	}
 	for attempt := 1; attempt <= 3; attempt++ {
 		var p *proc
 		p, err = startProc("svnserve", filepath.Join(m.logDir(), "svnserve.log"), uid, gid, setUser, m.app.SVN.Bin("svnserve"), args...)
 		if err == nil {
-			port := m.app.Cfg.Get().Svnserve.Port
-			for i, a := range args {
-				if a == "--listen-port" && i+1 < len(args) {
-					port, _ = strconv.Atoi(args[i+1])
-				}
-			}
-			if err = waitPort(p, port, 10*time.Second); err == nil {
+			if err = waitPortHost(p, host, port, 10*time.Second); err == nil {
 				m.svnserve = p
 				slog.Info("svnserve 已启动", "port", port, "pid", p.cmd.Process.Pid)
 				return nil
@@ -367,8 +549,18 @@ func (m *Manager) Monitor() {
 	}
 	cfg := m.app.Cfg.Get()
 	m.mu.Lock()
-	needSvn := cfg.Svnserve.Enabled && !m.svnserve.running()
-	needAp := cfg.Apache.Mode == "managed" && (cfg.Apache.HTTPEnabled || cfg.Apache.HTTPSEnabled) && !m.apache.running()
+	// Never auto-restart while an install/update/uninstall task is running: the component
+	// manager is about to stop or replace the binaries and a restarted process would lock them.
+	busy := func(name string) bool {
+		t := m.app.Components.Task(name)
+		return t != nil && t.Running
+	}
+	// Only auto-restart a component that is actually present on disk: after an online
+	// uninstall the binaries are gone, and retrying every cycle would only spam alerts.
+	svnPresent := executablePresent(m.app.SVN.Bin("svnserve"))
+	apachePresent := executablePresent(m.app.ApacheConfig(cfg).Binary)
+	needSvn := cfg.Svnserve.Enabled && svnPresent && !busy(components.SVN) && !m.svnserve.running()
+	needAp := cfg.Apache.Mode == "managed" && (cfg.Apache.HTTPEnabled || cfg.Apache.HTTPSEnabled) && apachePresent && !busy(components.Apache) && !m.apache.running()
 	m.mu.Unlock()
 	if needSvn || needAp {
 		slog.Warn("检测到服务异常退出，尝试自动恢复", "svnserve", needSvn, "apache", needAp)

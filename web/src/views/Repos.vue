@@ -72,10 +72,10 @@
         <div class="repo-desc">{{ r.description || 'SUBVERSION REPOSITORY' }}</div>
         <div class="addr">
           <div v-if="getProtocolLines(r).length" class="repo-proto">
-            <div v-for="(p, i) in getProtocolLines(r)" :key="i" class="repo-proto-row" :title="`${p.label}://${p.value.split('://')[1]}`">
+            <div v-for="(p, i) in getProtocolLines(r)" :key="i" class="repo-proto-row" :title="p.url">
               <span class="protocol-dot" :class="`dot-${p.label}`"></span>
-              <span class="repo-proto-addr">{{ p.label }}://{{ p.value.split('://')[1] }}</span>
-              <el-icon class="copy-icon" @click="copy(`${p.label}://${p.value.split('://')[1]}`)"><CopyDocument /></el-icon>
+              <span class="repo-proto-addr">{{ p.url }}</span>
+              <el-icon class="copy-icon" @click="copy(p.url)"><CopyDocument /></el-icon>
             </div>
           </div>
           <span v-else>未开放访问协议</span>
@@ -123,16 +123,41 @@
         
         <div v-if="scanResult.found?.length">
           <label style="display: block; margin-bottom: 8px; font-weight: 500">发现的仓库 ({{ scanResult.found.length }})</label>
-          <el-table :data="scanResult.found" size="small" max-height="300">
-            <el-table-column label="名称" prop="name" />
+          <el-table :data="scanResult.found" size="small" max-height="320">
+            <el-table-column label="名称" prop="name" width="160" />
             <el-table-column label="路径" prop="path" show-overflow-tooltip />
+            <el-table-column label="导入方式" width="190">
+              <template #default="{ row }">
+                <el-select
+                  v-if="!isSkipped(row) && row.outside"
+                  v-model="modes[row.name]"
+                  size="small"
+                  :disabled="!!importing"
+                >
+                  <el-option label="复制到当前仓储目录" value="copy" />
+                  <el-option label="维持原有仓储目录" value="keep" />
+                </el-select>
+                <span v-else-if="isSkipped(row)" class="muted">{{ scanResult.existing.includes(row.name) ? '已存在' : '异常' }}</span>
+                <span v-else class="muted">已在存储目录</span>
+              </template>
+            </el-table-column>
             <el-table-column label="操作" width="80">
               <template #default="{ row }">
-                <el-button v-if="!scanResult.existing.includes(row.name) && !scanResult.failed.some(x => x.name === row.name)" link size="small" @click="renameRepo(row)">改名</el-button>
-                <span v-else class="muted">{{ scanResult.existing.includes(row.name) ? '已存在' : '异常' }}</span>
+                <el-button v-if="!isSkipped(row)" link size="small" @click="renameRepo(row)">改名</el-button>
+                <span v-else class="muted">-</span>
               </template>
             </el-table-column>
           </el-table>
+        </div>
+
+        <div v-if="hasOutside">
+          <el-alert type="info" :show-icon="true">
+            <template #title>部分仓库不在当前存储目录</template>
+            <div style="font-size: 12px; line-height: 1.7">
+              选择「复制到当前仓储目录」会按现有逻辑把仓库复制/移动到 <span class="mono">{{ reposDir }}</span>；
+              选择「维持原有仓储目录」只把仓库纳入管理，不移动数据（会在存储目录创建指向原目录的链接）。
+            </div>
+          </el-alert>
         </div>
 
         <div v-if="scanResult.existing?.length">
@@ -176,7 +201,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import http, { fmtSize } from '../api'
+import http, { fmtSize, copyText } from '../api'
 import { isAdmin, ui, loadOverview } from '../store'
 import PageHead from '../components/PageHead.vue'
 import RepoDelete from '../components/RepoDelete.vue'
@@ -200,6 +225,10 @@ const importing = ref(false)
 const scanResult = ref({ found: [], imported: [], existing: [], failed: [] })
 const importProgress = ref(0)
 const renameMap = ref({}) // map of original name to new name
+// How each repository found outside the configured repos_dir should be imported:
+// 'copy' moves a copy into repos_dir (the historical behaviour), 'keep' registers it in
+// place and only links it into repos_dir.
+const modes = reactive({})
 
 const shown = computed(() => {
   const k = keyword.value.trim().toLowerCase()
@@ -221,24 +250,24 @@ const baseProtocols = computed(() => {
   return out
 })
 
+// Full checkout URL of every enabled protocol; it already includes the repository name.
 const getProtocolLines = (r) => {
-  if (!r.svn_url && !r.http_url && !r.https_url) return []
-  
   const protocols = []
-  if (r.svn_url) {
-    const u = r.svn_url.slice(0, r.svn_url.length - r.name.length - 1)
-    protocols.push({ label: 'svn', value: u })
-  }
-  if (r.http_url) {
-    const u = r.http_url.slice(0, r.http_url.length - r.name.length - 1)
-    protocols.push({ label: 'http', value: u })
-  }
-  if (r.https_url) {
-    const u = r.https_url.slice(0, r.https_url.length - r.name.length - 1)
-    protocols.push({ label: 'https', value: u })
-  }
+  if (r.svn_url) protocols.push({ label: 'svn', url: r.svn_url })
+  if (r.http_url) protocols.push({ label: 'http', url: r.http_url })
+  if (r.https_url) protocols.push({ label: 'https', url: r.https_url })
   return protocols
 }
+
+// A scanned repository is skipped when it is already registered or failed validation.
+const isSkipped = (row) =>
+  scanResult.value.existing.includes(row.name) || scanResult.value.failed.some((x) => x.name === row.name)
+
+// Whether the scan found repositories outside the configured repos_dir, which need a
+// copy-or-keep decision before they can be imported.
+const hasOutside = computed(() =>
+  (scanResult.value.found || []).some((r) => r.outside && !isSkipped(r)),
+)
 
 async function load() {
   loading.value = true
@@ -270,12 +299,16 @@ async function importRepos() {
   scanDir.value = ''
   scanResult.value = { found: [], imported: [], existing: [], failed: [] }
   renameMap.value = {}
+  for (const k of Object.keys(modes)) delete modes[k]
 }
 
 async function scanRepos() {
   scanning.value = true
   try {
     scanResult.value = await http.post('/repos/scan', { dir: scanDir.value.trim() || '' })
+    for (const k of Object.keys(modes)) delete modes[k]
+    // Repositories outside repos_dir default to copying, matching the previous behaviour.
+    for (const r of scanResult.value.found || []) modes[r.name] = 'copy'
     scanStep.value = 'results'
   } finally {
     scanning.value = false
@@ -309,12 +342,15 @@ async function startImport() {
   try {
     for (const repo of toImport) {
       const newName = renameMap.value[repo.name] || repo.name
-      // Create the repository record
-      await http.post('/repos', { 
-        name: newName, 
-        description: '', 
+      // Repositories outside repos_dir either move a copy into <repos_dir>/<newName>
+      // (default) or stay in place and are only linked into repos_dir when the admin
+      // chose "保留原目录".
+      await http.post('/repos', {
+        name: newName,
+        description: '',
         layout: false,
-        path: repo.path
+        path: repo.path,
+        keep_in_place: repo.outside && modes[repo.name] === 'keep',
       })
       importProgress.value++
     }
@@ -333,6 +369,7 @@ function resetScan() {
   scanDir.value = ''
   scanResult.value = { found: [], imported: [], existing: [], failed: [] }
   renameMap.value = {}
+  for (const k of Object.keys(modes)) delete modes[k]
   importProgress.value = 0
 }
 async function toggle(row) {
@@ -350,9 +387,9 @@ function openDelete(row) {
   delRow.value = row
   delDlg.value = true
 }
-function copy(t) {
-  navigator.clipboard?.writeText(t)
-  ElMessage.success('已复制')
+async function copy(t) {
+  if (await copyText(t)) ElMessage.success('已复制')
+  else ElMessage.error('复制失败，请手动选择地址复制')
 }
 onMounted(async () => {
   load()

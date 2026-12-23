@@ -68,9 +68,9 @@ const actType = { A: 'success', M: 'primary', D: 'danger', R: 'warning' }
 async function load() {
   loading.value = true
   try {
-    list.value = await http.get(`/repos/${props.repo.id}/log`, {
+    list.value = (await http.get(`/repos/${props.repo.id}/log`, {
       params: { limit: limit.value, author: author.value, search: search.value, from: from.value || undefined, to: to.value || undefined },
-    })
+    })) || []
   } finally {
     loading.value = false
   }

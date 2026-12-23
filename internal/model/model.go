@@ -57,7 +57,7 @@ type SvnGroup struct {
 	ID          uint         `gorm:"primaryKey" json:"id"`
 	Name        string       `gorm:"size:64;uniqueIndex;not null" json:"name"`
 	Description string       `gorm:"size:255" json:"description"`
-	Members      []SvnAccount `gorm:"many2many:svn_group_member;" json:"members"`
+	Members     []SvnAccount `gorm:"many2many:svn_group_member;" json:"members"`
 	CreatedAt   time.Time    `json:"created_at"`
 	UpdatedAt   time.Time    `json:"updated_at"`
 }
@@ -70,6 +70,9 @@ type SvnRepo struct {
 	Description string `gorm:"size:255" json:"description"`
 	Path        string `gorm:"size:512;not null" json:"path"`
 	Enabled     bool   `gorm:"not null;default:true" json:"enabled"`
+	// External marks a repository kept in its original directory (outside the configured
+	// repos_dir). svnserve/Apache reach it through a directory link at repos_dir/<name>.
+	External bool `gorm:"not null;default:false" json:"external"`
 	// Per-repository protocol switches, effective only when the global protocol is on.
 	SvnEnabled  bool `gorm:"not null;default:true" json:"svn_enabled"`
 	HTTPEnabled bool `gorm:"not null;default:true" json:"http_enabled"`
@@ -250,7 +253,7 @@ type AcmeAccount struct {
 	CAType       string    `gorm:"size:64;not null;default:Let's Encrypt" json:"ca_type"` // Let's Encrypt | ZeroSSL | custom
 	KeyType      string    `gorm:"size:32;not null;default:RSA2048" json:"key_type"`
 	DirectoryURL string    `gorm:"size:512" json:"directory_url"`
-	PrivateKey   string    `gorm:"type:text" json:"private_key"` // encrypted PEM
+	PrivateKey   string    `gorm:"type:text" json:"private_key"`  // encrypted PEM
 	Registration string    `gorm:"type:text" json:"registration"` // serialized registration resource
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`

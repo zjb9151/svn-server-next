@@ -13,7 +13,7 @@
 
       <div class="panel">
         <div class="panel-title">服务状态</div>
-        <el-table :data="data.services" size="small" style="margin-top: 12px">
+        <el-table :data="data.services" size="small" class="svc-table" style="margin-top: 12px">
           <el-table-column label="服务" prop="name" width="90" />
           <el-table-column label="启用" width="60">
             <template #default="{ row }"><el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '是' : '否' }}</el-tag></template>
@@ -24,7 +24,7 @@
               <el-tag v-else :type="row.running ? 'success' : 'danger'" size="small">{{ row.running ? '运行中' : '未运行' }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="端口" width="130">
+          <el-table-column label="端口" min-width="200">
             <template #default="{ row }">
               <el-tag v-for="p in row.ports" :key="p.proto" :type="p.listening ? 'success' : 'danger'" size="small" style="margin-right: 6px">
                 {{ p.proto }}:{{ p.port }} {{ p.listening ? '监听中' : '未监听' }}
@@ -32,7 +32,7 @@
             </template>
           </el-table-column>
           <el-table-column label="PID" prop="pid" width="80" />
-          <el-table-column label="模式/版本" width="140">
+          <el-table-column label="模式/版本" min-width="160">
             <template #default="{ row }">
               <span class="ver-cell" :class="{ clickable: hasUpdate(row) }" @click="hasUpdate(row) && goUpdate(row)">
                 <span class="ver-text">{{ displayVer(row) }}</span>
@@ -42,7 +42,7 @@
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="最近错误"  width="200" prop="last_error" show-overflow-tooltip />
+          <el-table-column label="最近错误" min-width="200" prop="last_error" show-overflow-tooltip />
         <el-table-column label="操作" width="180">
           <template #default="{ row }">
             <template v-if="!row.enabled">
@@ -78,7 +78,7 @@
       <div class="grid-2">
         <div class="panel">
           <div class="panel-title">未处理告警</div>
-          <div v-if="!data.recent_alerts.length && !data.certs_attention.length" class="empty-box">暂无告警</div>
+          <div v-if="!data.recent_alerts.length && !data.certs_attention.length" class="empty-box" style="margin-top: 12px">暂无告警</div>
           <template v-else>
             <div v-for="a in data.recent_alerts" :key="a.id" class="alert-item">
               <span class="chip" :class="a.level === 'error' ? 'danger' : ''">{{ a.source }}</span>
@@ -93,7 +93,7 @@
         </div>
         <div class="panel">
           <div class="panel-title">最近操作</div>
-          <div v-if="!data.recent_audit.length" class="empty-box">暂无操作记录</div>
+          <div v-if="!data.recent_audit.length" class="empty-box" style="margin-top: 12px">暂无操作记录</div>
           <template v-else>
             <div v-for="l in data.recent_audit" :key="l.id" class="audit-item">
               <span class="muted">{{ fmtTime(l.created_at) }}</span>
@@ -113,7 +113,7 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Folder, User, UserFilled, DocumentCopy, Warning, CircleCloseFilled, ArrowUp, ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import http, { fmtTime } from '../api'
+import http, { fmtSize, fmtTime } from '../api'
 
 const router = useRouter()
 const data = ref(null)
@@ -148,6 +148,7 @@ const stats = computed(() => {
   const d = data.value
   return [
     { label: '仓库', value: d.repos, icon: 'Folder', color: '' },
+    { label: '总仓库大小', value: fmtSize(d.repo_size_total || 0), icon: 'Coin', color: '' },
     { label: 'SVN 账号', value: d.accounts, icon: 'User', color: '#18a35c' },
     { label: '分组', value: d.groups, icon: 'UserFilled', color: '' },
     { label: '近 7 天成功备份', value: d.backups_7d, icon: 'DocumentCopy', color: '' },
@@ -183,6 +184,9 @@ onBeforeUnmount(() => clearInterval(timer))
 </script>
 
 <style scoped>
+.svc-table :deep(.el-table__cell) {
+  padding: 10px 0;
+}
 .stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));

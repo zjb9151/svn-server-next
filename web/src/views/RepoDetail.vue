@@ -13,8 +13,17 @@
             <span class="chip" :class="repo.enabled ? 'ok' : ''">{{ repo.enabled ? '已启用' : '已停用' }}</span>
             <span class="chip">最新版本 r{{ repo.revision }}</span>
             <span class="chip">占用 {{ fmtSize(repo.size) }}</span>
-            <span v-if="repo.uuid" class="chip mono">UUID {{ repo.uuid }}</span>
+            <span v-if="repo.external" class="chip">保留原目录</span>
             <span v-if="repo.description" class="chip">{{ repo.description }}</span>
+          </div>
+          <div v-if="repo.uuid" class="meta-row">
+            <span class="meta-label">UUID</span>
+            <span class="meta-value mono" :title="repo.uuid">{{ repo.uuid }}</span>
+          </div>
+          <div v-if="repo.path" class="meta-row">
+            <span class="meta-label">存储路径</span>
+            <span class="meta-value mono" :title="repo.path">{{ repo.path }}</span>
+            <el-button link size="small" icon="CopyDocument" @click="copy(repo.path)">复制</el-button>
           </div>
         </div>
         <div class="head-actions">
@@ -76,7 +85,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import http, { fmtSize } from '../api'
+import http, { fmtSize, copyText } from '../api'
 import { isAdmin, ui } from '../store'
 import PageHead from '../components/PageHead.vue'
 import RepoDelete from '../components/RepoDelete.vue'
@@ -126,9 +135,9 @@ async function rename() {
   ElMessage.success('已重命名')
   load()
 }
-function copy(t) {
-  navigator.clipboard?.writeText(t)
-  ElMessage.success('已复制')
+async function copy(t) {
+  if (await copyText(t)) ElMessage.success('已复制')
+  else ElMessage.error('复制失败，请手动选择地址复制')
 }
 async function runBackup() {
   ElMessage.success('正在创建备份...')
@@ -165,6 +174,32 @@ onMounted(load)
   gap: 6px;
   flex-wrap: wrap;
   align-items: center;
+}
+.meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  min-width: 0;
+}
+.meta-row:first-of-type {
+  margin-top: 8px;
+}
+.meta-label {
+  flex-shrink: 0;
+  width: 52px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.meta-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
 }
 .head-actions {
   display: flex;
@@ -215,5 +250,8 @@ onMounted(load)
 }
 .repo-tabs :deep(.el-tabs__active-bar) {
   background: var(--brand);
+}
+.repo-tabs :deep(.el-tabs__content) {
+  padding-top: 16px;
 }
 </style>

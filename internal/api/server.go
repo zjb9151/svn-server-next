@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -21,6 +22,10 @@ type Server struct {
 	svc *service.Manager
 	ui  fs.FS
 	lim *loginLimiter
+
+	repoSizeMu    sync.Mutex
+	repoSizeAt    time.Time
+	repoSizeTotal int64
 }
 
 func New(app *core.App, svc *service.Manager, ui fs.FS) *Server {
@@ -124,6 +129,7 @@ func (s *Server) Handler() http.Handler {
 	a.GET("/system/logs", s.systemLogs)
 	a.GET("/system/components", s.componentStatus)
 	a.GET("/system/components/:name/task", s.componentTask)
+	a.GET("/system/autostart", s.getAutostart)
 
 	w := a.Group("", s.adminOnly())
 	w.POST("/repos", s.createRepo)
@@ -176,6 +182,7 @@ func (s *Server) Handler() http.Handler {
 	w.POST("/system/components/refresh", s.componentRefresh)
 	w.POST("/system/components/:name/install", s.componentInstall)
 	w.POST("/system/services/apply", s.applyServices)
+	w.POST("/system/autostart", s.setAutostart)
 	w.POST("/system/services/:name/:action", s.controlService)
 	w.POST("/alerts/resolve", s.resolveAlerts)
 	w.GET("/admins", s.listAdmins)

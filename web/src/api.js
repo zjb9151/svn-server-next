@@ -24,6 +24,42 @@ http.interceptors.response.use(
 
 export default http
 
+// copyText writes text to the clipboard. navigator.clipboard only exists in secure
+// contexts (HTTPS or localhost); the Web UI is commonly opened over plain HTTP on a
+// LAN address, so fall back to a hidden textarea + execCommand("copy").
+export async function copyText(text) {
+  const value = String(text ?? '')
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value)
+      return true
+    } catch {
+      // Permission denied or document not focused: try the legacy path below.
+    }
+  }
+  const ta = document.createElement('textarea')
+  ta.value = value
+  ta.setAttribute('readonly', '')
+  ta.style.position = 'fixed'
+  ta.style.top = '-9999px'
+  ta.style.left = '-9999px'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  const prevFocus = document.activeElement
+  ta.focus()
+  ta.select()
+  ta.setSelectionRange(0, value.length)
+  let copied = false
+  try {
+    copied = document.execCommand('copy')
+  } catch {
+    copied = false
+  }
+  document.body.removeChild(ta)
+  if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus()
+  return copied
+}
+
 export function fmtSize(n) {
   if (n == null) return '-'
   const u = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -36,10 +72,12 @@ export function fmtSize(n) {
 }
 
 export function fmtTime(t) {
+  // Keep the original falsy handling (null/undefined/''/0/false → '-') so callers
+  // never see a changed result for unset values.
   if (!t) return '-'
   if (typeof t === 'string' && t.startsWith('0001')) return '-'
   const d = new Date(t)
-  if (isNaN(d)) return String(t)
+  if (Number.isNaN(d.getTime())) return typeof t === 'string' ? t : '-'
   const p = (v) => String(v).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"debug/elf"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -22,6 +23,29 @@ func NormalizeSVNBinDir(p string) string {
 		return filepath.Dir(p)
 	}
 	return filepath.Clean(p)
+}
+
+// HasSVNBin reports whether dir holds the svnadmin executable.
+func HasSVNBin(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	return isFile(filepath.Join(dir, exeFile("svnadmin")))
+}
+
+// FallbackSVNBinDir returns dir when it holds svnadmin; otherwise the directory found on
+// PATH; otherwise "". It keeps a stale configured path (for example a directory an
+// interrupted online install created but never filled) from hiding a working installation.
+// An empty configuration is returned unchanged: it already means "use PATH".
+func FallbackSVNBinDir(dir string) string {
+	dir = NormalizeSVNBinDir(dir)
+	if dir == "" || HasSVNBin(dir) {
+		return dir
+	}
+	if p, err := exec.LookPath(exeFile("svnadmin")); err == nil {
+		return filepath.Dir(p)
+	}
+	return dir
 }
 
 func exeFile(base string) string {
@@ -69,6 +93,22 @@ func ModulesFromDir(dir string, names []string) []ApacheModule {
 	return out
 }
 
+// ApacheRootFor derives the installation root from an Apache executable path.
+func ApacheRootFor(binary string) string {
+	if strings.TrimSpace(binary) == "" || !strings.ContainsAny(binary, `/\`) {
+		return ""
+	}
+	if !isFile(binary) {
+		return ""
+	}
+	d := filepath.Dir(binary)
+	if isBinDir(filepath.Base(d)) || strings.EqualFold(filepath.Base(d), "libexec") {
+		return filepath.Dir(d)
+	}
+	return d
+}
+
+// findApacheBinary locates the httpd/apache2 executable inside an Apache installation root.
 func findApacheBinary(root string) string {
 	if root == "" {
 		return ""
@@ -153,7 +193,7 @@ func ResolveApache(ac ApacheConfig) ApacheConfig {
 	}
 	// Keep the operator's module list when it already covers the required modules;
 	// otherwise fill it from what is present on disk.
-	if len(ac.Modules) == 0 || len(ApacheMissingModules(ac.Modules)) > 0 {
+	if len(ac.Modules) == 0 || len(ApacheMissingModules(ac.Modules, apacheProbeBinaries(root, binary)...)) > 0 {
 		if mods := DiscoverApacheModules(root); len(mods) > 0 {
 			ac.Modules = mods
 		}
@@ -161,9 +201,25 @@ func ResolveApache(ac ApacheConfig) ApacheConfig {
 	return ac
 }
 
+// apacheProbeBinaries returns paths whose ELF symbols can reveal statically built-in
+// Apache modules: the configured binary and the libexec copy a standalone install keeps
+// behind its bin/ launcher script.
+func apacheProbeBinaries(root, binary string) []string {
+	out := []string{}
+	if binary != "" {
+		out = append(out, binary)
+	}
+	if root != "" && binary != "" {
+		out = append(out, filepath.Join(root, "libexec", filepath.Base(binary)))
+	}
+	return out
+}
+
 // ApacheMissingModules returns the required module names that are absent from mods
-// (either not listed or pointing at a file that does not exist).
-func ApacheMissingModules(mods []ApacheModule) []string {
+// (either not listed or pointing at a file that does not exist). A module statically
+// compiled into the httpd/apache2 executable at one of binaries (Debian/Ubuntu build
+// log_config and unixd in, for example) is not missing; binaries may be empty.
+func ApacheMissingModules(mods []ApacheModule, binaries ...string) []string {
 	have := map[string]bool{}
 	for _, m := range mods {
 		if m.File == "" || isFile(m.File) {
@@ -173,10 +229,61 @@ func ApacheMissingModules(mods []ApacheModule) []string {
 	missing := []string{}
 	for _, n := range ApacheModuleNames() {
 		if !have[n+"_module"] {
-			missing = append(missing, "mod_"+n+".so")
+			missing = append(missing, n)
 		}
 	}
-	return missing
+	if len(missing) == 0 || len(binaries) == 0 {
+		return modNameList(missing)
+	}
+	// Only inspect the executables when a shared module is actually absent: they are
+	// large files and this runs on every configuration load.
+	builtin := map[string]bool{}
+	for _, b := range binaries {
+		for n := range apacheBuiltinModules(b) {
+			builtin[n] = true
+		}
+	}
+	out := make([]string, 0, len(missing))
+	for _, n := range missing {
+		if !builtin[n] {
+			out = append(out, n)
+		}
+	}
+	return modNameList(out)
+}
+
+func modNameList(names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		out = append(out, "mod_"+n+".so")
+	}
+	return out
+}
+
+// apacheBuiltinModules returns the module base names statically linked into the ELF
+// httpd/apache2 executable at binary, detected by its exported "<name>_module" symbols.
+// An unreadable or non-ELF path (for example a launcher shell script) yields an empty
+// set.
+func apacheBuiltinModules(binary string) map[string]bool {
+	out := map[string]bool{}
+	if binary == "" {
+		return out
+	}
+	f, err := elf.Open(binary)
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	syms, err := f.DynamicSymbols()
+	if err != nil {
+		return out
+	}
+	for _, s := range syms {
+		if strings.HasSuffix(s.Name, "_module") {
+			out[strings.TrimSuffix(s.Name, "_module")] = true
+		}
+	}
+	return out
 }
 
 // legacyRuntime describes data/runtime/<id>/bundle.json left behind by builds that used

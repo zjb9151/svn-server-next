@@ -8,6 +8,8 @@ import (
 )
 
 func (s *Server) listAccounts(c *gin.Context) {
+	// Refresh recent SVN logins (svn:// and http(s)) from the access logs before listing.
+	s.svc.ScanLoginLogs()
 	var list []model.SvnAccount
 	q := s.app.DB.Preload("Groups").Order("username")
 	if kw := c.Query("keyword"); kw != "" {

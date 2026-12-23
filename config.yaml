@@ -2,8 +2,8 @@
 server:
     listen: :8080
     session_timeout_minutes: 120
+    autostart: false
     init_admin_password: ""
-    public_host: ""
 log:
     level: info
     file: C:\Projects\svn-server-next\data\logs\svn-server-next.log

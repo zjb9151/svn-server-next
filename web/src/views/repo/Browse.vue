@@ -1,6 +1,6 @@
 <template>
   <div>
-    <div class="browse-head panel" style="margin-bottom: 0; border-bottom: 1px solid var(--line); border-radius: 0">
+    <div class="browse-head panel">
       <div class="breadcrumb-wrap">
         <el-breadcrumb separator="/" class="file-breadcrumb">
           <el-breadcrumb-item><a @click="go('/')">{{ repo.name }}</a></el-breadcrumb-item>
@@ -75,7 +75,7 @@ const segs = computed(() => path.value.split('/').filter(Boolean))
 async function load() {
   loading.value = true
   try {
-    const list = await http.get(`/repos/${props.repo.id}/tree`, { params: { path: path.value, rev: rev.value } })
+    const list = (await http.get(`/repos/${props.repo.id}/tree`, { params: { path: path.value, rev: rev.value } })) || []
     list.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))
     entries.value = list
   } finally {

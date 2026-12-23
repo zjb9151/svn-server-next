@@ -189,17 +189,33 @@ func (c *Checker) latestApacheWindows(ctx context.Context) Info {
 	}
 }
 
-var svnDirRe = regexp.MustCompile(`href="([0-9]+\.[0-9]+\.[0-9]+)/"`)
+var (
+	svnDirRe   = regexp.MustCompile(`href="([0-9]+\.[0-9]+\.[0-9]+)/"`)
+	svnTarRe   = regexp.MustCompile(`subversion-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.(?:gz|bz2)`)
+	httpdTarRe = regexp.MustCompile(`httpd-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz`)
+	httpdDirRe = regexp.MustCompile(`href="([0-9]+\.[0-9]+\.[0-9]+)/"`)
+)
 
 func (c *Checker) latestSVNUnix(ctx context.Context) Info {
+	// On Linux the online installer drives the system package manager, so the version the
+	// user can actually install is the repository candidate. Upstream downloads.apache.org
+	// publishes source tarballs (and a release directory listing that no longer has version
+	// subdirectories), which used to make the check fail with "未找到 Subversion 版本目录".
+	if t, err := detectPkgTool(); err == nil {
+		if v := packageCandidate(ctx, t, SVN); v != "" {
+			return Info{Version: v, Display: "Subversion " + v, Source: "系统软件源 (" + t.bin + ")", CheckedAt: time.Now()}
+		}
+	}
 	page, err := c.get(ctx, "https://downloads.apache.org/subversion/")
 	if err != nil {
 		return wrapErr("查询 Subversion 最新版本失败: %v", err)
 	}
 	best := ""
-	for _, m := range svnDirRe.FindAllStringSubmatch(string(page), -1) {
-		if best == "" || compareVersions(m[1], best) > 0 {
-			best = m[1]
+	for _, re := range []*regexp.Regexp{svnDirRe, svnTarRe} {
+		for _, m := range re.FindAllStringSubmatch(string(page), -1) {
+			if best == "" || compareVersions(m[1], best) > 0 {
+				best = m[1]
+			}
 		}
 	}
 	if best == "" {
@@ -208,16 +224,21 @@ func (c *Checker) latestSVNUnix(ctx context.Context) Info {
 	return Info{Version: best, Display: "Subversion " + best, Source: "downloads.apache.org", CheckedAt: time.Now()}
 }
 
-var httpdTarRe = regexp.MustCompile(`httpd-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz`)
-
 func (c *Checker) latestApacheUnix(ctx context.Context) Info {
+	if t, err := detectPkgTool(); err == nil {
+		if v := packageCandidate(ctx, t, Apache); v != "" {
+			return Info{Version: v, Display: "Apache httpd " + v, Source: "系统软件源 (" + t.bin + ")", CheckedAt: time.Now()}
+		}
+	}
 	page, err := c.get(ctx, "https://downloads.apache.org/httpd/")
 	if err != nil {
 		return wrapErr("查询 Apache 最新版本失败: %v", err)
 	}
 	versions := []string{}
-	for _, m := range httpdTarRe.FindAllStringSubmatch(string(page), -1) {
-		versions = append(versions, m[1])
+	for _, re := range []*regexp.Regexp{httpdTarRe, httpdDirRe} {
+		for _, m := range re.FindAllStringSubmatch(string(page), -1) {
+			versions = append(versions, m[1])
+		}
 	}
 	if len(versions) == 0 {
 		return wrapErr("未找到 Apache 版本")

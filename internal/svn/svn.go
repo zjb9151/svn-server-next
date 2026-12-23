@@ -233,7 +233,7 @@ func (c *Client) List(repo, path, rev string) ([]Entry, error) {
 	if err := xml.Unmarshal(out, &doc); err != nil {
 		return nil, err
 	}
-	if len(doc.Lists) == 0 {
+	if len(doc.Lists) == 0 || len(doc.Lists[0].Entries) == 0 {
 		return []Entry{}, nil
 	}
 	return doc.Lists[0].Entries, nil

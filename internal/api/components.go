@@ -49,38 +49,49 @@ func (s *Server) componentRefresh(c *gin.Context) {
 	ok(c, s.app.Components.AllStatus())
 }
 
-// componentInstall starts an online install or update for one component.
+// componentInstall starts an online install, update or uninstall for one component.
 func (s *Server) componentInstall(c *gin.Context) {
 	name := c.Param("name")
 	var in struct {
 		Action string `json:"action"`
 		Path   string `json:"path"`
 	}
-	if err := c.ShouldBindJSON(&in); err != nil || (in.Action != "install" && in.Action != "update") {
+	if err := c.ShouldBindJSON(&in); err != nil || (in.Action != "install" && in.Action != "update" && in.Action != "uninstall") {
 		in.Action = "install"
 	}
 	// Persist the path entered in the settings form before installing: the components
-	// manager resolves its target directory from the configuration.
-	if p := strings.TrimSpace(in.Path); p != "" {
-		if _, err := s.app.Cfg.Update(func(cfg *config.Config) {
-			switch name {
-			case components.SVN:
-				cfg.SVN.BinDir = config.NormalizeSVNBinDir(p)
-			case components.Apache:
-				cfg.Apache.ServerRoot = p
-				cfg.Apache = config.ResolveApache(cfg.Apache)
+	// manager resolves its target directory from the configuration. Uninstall always
+	// acts on the configured path, never on a client-supplied one.
+	if in.Action != "uninstall" {
+		if p := strings.TrimSpace(in.Path); p != "" {
+			if _, err := s.app.Cfg.Update(func(cfg *config.Config) {
+				switch name {
+				case components.SVN:
+					cfg.SVN.BinDir = config.NormalizeSVNBinDir(p)
+				case components.Apache:
+					cfg.Apache.ServerRoot = p
+					cfg.Apache = config.ResolveApache(cfg.Apache)
+				}
+			}); err != nil {
+				failErr(c, err)
+				return
 			}
-		}); err != nil {
-			failErr(c, err)
-			return
+			s.app.Components.InvalidateLocal()
 		}
-		s.app.Components.InvalidateLocal()
+	}
+	// Capture the path being acted on before Start: an uninstall clears the configured
+	// component path as soon as its task completes, so reading Status afterwards could
+	// report the default target directory instead of the installation that was removed.
+	// Install/update keep the operator-entered path, falling back to the resolved path.
+	detail := strings.TrimSpace(in.Path)
+	if in.Action == "uninstall" || detail == "" {
+		detail = strings.TrimSpace(s.app.Components.Status(name).Path)
 	}
 	if err := s.app.Components.Start(name, in.Action); err != nil {
 		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.app.Audit(actor(c), "system", "component-"+in.Action, name, in.Path, true)
+	s.app.Audit(actor(c), "system", "component-"+in.Action, name, detail, true)
 	ok(c, s.app.Components.Status(name))
 }
 

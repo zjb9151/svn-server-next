@@ -35,13 +35,12 @@ type repoView struct {
 
 func (s *Server) repoURLs(c *gin.Context, v *repoView) {
 	cfg := s.app.Cfg.Get()
-	host := cfg.Server.PublicHost
-	if host == "" {
-		host = cfg.Apache.ServerName
-		if host == "" || host == "localhost" {
-			if h := c.Request.Host; h != "" {
-				host = strings.Split(h, ":")[0]
-			}
+	// apache.server_name is the single "site domain" setting; fall back to the request
+	// Host when it is still the placeholder "localhost".
+	host := strings.TrimSpace(cfg.Apache.ServerName)
+	if host == "" || strings.EqualFold(host, "localhost") {
+		if h := c.Request.Host; h != "" {
+			host = strings.Split(h, ":")[0]
 		}
 	}
 	loc := strings.TrimRight(cfg.Apache.LocationPath, "/")
@@ -101,6 +100,29 @@ func (s *Server) repo(c *gin.Context) (*model.SvnRepo, bool) {
 		return nil, false
 	}
 	return r, true
+}
+
+// totalReposSize returns the combined on-disk size of all registered repositories.
+// Walking every repository can be slow on large deployments, so the result is cached briefly.
+const repoSizeTTL = 60 * time.Second
+
+func (s *Server) totalReposSize() int64 {
+	s.repoSizeMu.Lock()
+	defer s.repoSizeMu.Unlock()
+	if !s.repoSizeAt.IsZero() && time.Since(s.repoSizeAt) < repoSizeTTL {
+		return s.repoSizeTotal
+	}
+	var repos []model.SvnRepo
+	s.app.DB.Select("path").Find(&repos)
+	var total int64
+	for _, r := range repos {
+		if r.Path == "" {
+			continue
+		}
+		total += dirSize(r.Path)
+	}
+	s.repoSizeTotal, s.repoSizeAt = total, time.Now()
+	return total
 }
 
 // dirSize returns the total size of regular files under dir (best effort).
@@ -421,17 +443,29 @@ func (s *Server) repoRevision(c *gin.Context) {
 }
 
 // repoHeatmap aggregates commits per day for the last N days (default 365).
+// days=0 (or days=all) aggregates the entire history of the repository.
 func (s *Server) repoHeatmap(c *gin.Context) {
 	r, okk := s.repo(c)
 	if !okk {
 		return
 	}
-	days, _ := strconv.Atoi(c.DefaultQuery("days", "365"))
-	if days <= 0 || days > 3650 {
+	now := time.Now()
+	rawDays := c.DefaultQuery("days", "365")
+	all := rawDays == "all"
+	days, convErr := strconv.Atoi(rawDays)
+	if convErr == nil && days == 0 {
+		all = true
+	}
+	if !all && (convErr != nil || days < 0 || days > 3650) {
 		days = 365
 	}
-	from := time.Now().AddDate(0, 0, -days)
-	entries, err := s.app.SVN.Log(r.Path, svn.LogQuery{Bottom: "{" + from.Format("2006-01-02") + "}", Quiet: true})
+	var from time.Time
+	q := svn.LogQuery{Quiet: true}
+	if !all {
+		from = now.AddDate(0, 0, -days)
+		q.Bottom = "{" + from.Format("2006-01-02") + "}"
+	}
+	entries, err := s.app.SVN.Log(r.Path, q)
 	if err != nil {
 		failErr(c, err)
 		return
@@ -441,10 +475,14 @@ func (s *Server) repoHeatmap(c *gin.Context) {
 	hours := make([]int, 24)
 	weekdays := make([]int, 7)
 	total := 0
+	var earliest time.Time
 	author := c.Query("author")
 	for _, e := range entries {
 		t, err := time.Parse(time.RFC3339Nano, e.Date)
-		if err != nil || t.Before(from) {
+		if err != nil {
+			continue
+		}
+		if !all && t.Before(from) {
 			continue
 		}
 		authors[e.Author]++
@@ -456,8 +494,18 @@ func (s *Server) repoHeatmap(c *gin.Context) {
 		hours[t.Hour()]++
 		weekdays[int(t.Weekday())]++
 		total++
+		if all && (earliest.IsZero() || t.Before(earliest)) {
+			earliest = t
+		}
 	}
-	ok(c, gin.H{"from": from.Format("2006-01-02"), "to": time.Now().Format("2006-01-02"), "days": perDay,
+	if all {
+		if earliest.IsZero() {
+			from = now
+		} else {
+			from = earliest
+		}
+	}
+	ok(c, gin.H{"from": from.Format("2006-01-02"), "to": now.Format("2006-01-02"), "days": perDay,
 		"authors": authors, "hours": hours, "weekdays": weekdays, "total": total})
 }
 

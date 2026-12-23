@@ -14,8 +14,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"github.com/zjb9151/svn-server-next/internal/config"
 )
 
 func extractZip(src, dst string) error {
@@ -74,7 +72,12 @@ func extractTarGz(src, dst string) error {
 		return err
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	return extractTarStream(gz, dst)
+}
+
+// extractTarStream unpacks a tar stream into dst, rejecting absolute and parent-relative paths.
+func extractTarStream(r io.Reader, dst string) error {
+	tr := tar.NewReader(r)
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -179,7 +182,8 @@ var modDavSVNDLLs = []string{"libsvn_repos-1.dll", "libsvn_fs-1.dll", "libsvn_fs
 
 func (m *Manager) installSVN(action string) error {
 	if runtime.GOOS != "windows" {
-		return m.installSVNUnix(action)
+		// Linux 上把组件独立安装到配置的目标目录（不写入 /usr、/etc，也不需要 root）。
+		return m.installSVNStandalone(m.SVNTargetDir())
 	}
 	info := m.checker.RefreshOne(context.Background(), SVN)
 	if info.Error != "" || info.URL == "" {
@@ -268,7 +272,7 @@ func findDirWithFile(root, name string) string {
 
 func (m *Manager) installApache(action string) error {
 	if runtime.GOOS != "windows" {
-		return m.installApacheUnix(action)
+		return m.installApacheStandalone(m.ApacheTargetRoot())
 	}
 	info := m.checker.RefreshOne(context.Background(), Apache)
 	if info.Error != "" || info.URL == "" {
@@ -466,111 +470,63 @@ func (m *Manager) installDavSvnModules(tmp, apacheRoot string) error {
 
 // Unix installation ---------------------------------------------------------
 
-// pkgManager returns the available package manager command and its install arguments.
-func pkgManager(pkgs ...string) (string, []string, error) {
-	type pm struct {
-		bin  string
-		args []string
+// updatePackageIndex refreshes package-manager metadata so an install never resolves
+// packages against a stale index (which fails with 404s when a mirror has moved on).
+func updatePackageIndex(ctx context.Context, t pkgTool, out *strings.Builder) error {
+	var args []string
+	switch t.family {
+	case "apt":
+		args = []string{"-o", "Acquire::Retries=2", "-o", "Acquire::http::Timeout=30", "update"}
+	case "dnf", "yum":
+		args = []string{"makecache"}
+	case "zypper":
+		args = []string{"--non-interactive", "refresh"}
+	case "apk":
+		args = []string{"update"}
+	default:
+		return nil
 	}
-	candidates := []pm{
-		{"apt-get", append([]string{"install", "-y", "--no-install-recommends"}, pkgs...)},
-		{"dnf", append([]string{"install", "-y"}, pkgs...)},
-		{"yum", append([]string{"install", "-y"}, pkgs...)},
-		{"zypper", append([]string{"--non-interactive", "install"}, pkgs...)},
-		{"apk", append([]string{"add", "--no-cache"}, pkgs...)},
+	res, err := runMaybeSudo(ctx, t.bin, args...)
+	if out != nil && res != "" {
+		out.WriteString("\n== " + t.bin + " " + strings.Join(args, " ") + " ==\n")
+		out.WriteString(res)
+		out.WriteString("\n")
 	}
-	for _, c := range candidates {
-		if p, err := exec.LookPath(c.bin); err == nil {
-			return p, c.args, nil
-		}
-	}
-	return "", nil, fmt.Errorf("未找到可用的系统包管理器（apt-get/dnf/yum/zypper/apk），请手动安装")
+	return err
 }
 
-func runPackageInstall(pkgs ...string) (string, error) {
-	bin, args, err := pkgManager(pkgs...)
-	if err != nil {
-		return "", err
-	}
+// runPkgCmd runs a package-manager command, elevating through non-interactive sudo when
+// the process is not root.
+func runPkgCmd(ctx context.Context, bin string, args ...string) (string, error) {
 	if os.Geteuid() != 0 {
-		if sudo, err := exec.LookPath("sudo"); err == nil {
-			args = append([]string{"-n", bin}, args...)
-			bin = sudo
-		} else {
+		sudo, err := exec.LookPath("sudo")
+		if err != nil {
 			return "", fmt.Errorf("需要 root 权限执行 %s %s", bin, strings.Join(args, " "))
 		}
+		args = append([]string{"-n", bin}, args...)
+		bin = sudo
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+	cmd.Env = append(os.Environ(),
+		"DEBIAN_FRONTEND=noninteractive",
+		"LC_ALL=C",
+	)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
-func (m *Manager) installSVNUnix(action string) error {
-	m.progress(SVN, 10, "install", "正在通过系统包管理器安装 Subversion...")
-	out, err := runPackageInstall("subversion")
-	if err != nil {
-		return fmt.Errorf("安装 Subversion 失败: %v\n%s", err, out)
+// tailOutput trims verbose package-manager output to the last lines relevant to an error.
+func tailOutput(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	const keep = 10
+	if len(lines) > keep {
+		lines = append([]string{"..."}, lines[len(lines)-keep:]...)
 	}
-	// Persist the discovered bin directory when the user left it empty.
-	m.progress(SVN, 80, "verify", "正在验证 Subversion...")
-	if p, err := exec.LookPath("svnadmin"); err == nil {
-		v, verr := LocalSVNVersion(filepath.Dir(p))
-		if verr != nil {
-			return verr
-		}
-		_, _ = m.cfg.Update(func(c *config.Config) {
-			if strings.TrimSpace(c.SVN.BinDir) == "" {
-				c.SVN.BinDir = filepath.Dir(p)
-			}
-		})
-		slog.Info("Subversion 安装完成", "version", v, "dir", filepath.Dir(p))
-		return nil
+	res := strings.Join(lines, "\n")
+	if len(res) > 2000 {
+		res = res[len(res)-2000:]
 	}
-	return fmt.Errorf("安装完成但未找到 svnadmin，请检查 PATH")
-}
-
-func (m *Manager) installApacheUnix(action string) error {
-	m.progress(Apache, 10, "install", "正在通过系统包管理器安装 Apache 与 mod_dav_svn...")
-	// Debian/Ubuntu use libapache2-mod-svn, RHEL family uses mod_dav_svn.
-	pkgs := []string{"apache2", "libapache2-mod-svn"}
-	if _, err := exec.LookPath("apt-get"); err != nil {
-		pkgs = []string{"httpd", "mod_dav_svn"}
-	}
-	out, err := runPackageInstall(pkgs...)
-	if err != nil {
-		return fmt.Errorf("安装 Apache 失败: %v\n%s", err, out)
-	}
-	m.progress(Apache, 80, "verify", "正在验证 Apache...")
-	binary := ""
-	for _, c := range []string{"/usr/sbin/apache2", "/usr/sbin/httpd"} {
-		if _, err := os.Stat(c); err == nil {
-			binary = c
-			break
-		}
-	}
-	if binary == "" {
-		if p, err := exec.LookPath("apache2"); err == nil {
-			binary = p
-		} else if p, err := exec.LookPath("httpd"); err == nil {
-			binary = p
-		}
-	}
-	if binary == "" {
-		return fmt.Errorf("安装完成但未找到 Apache 程序")
-	}
-	v, verr := LocalApacheVersion(binary)
-	if verr != nil {
-		return verr
-	}
-	_, _ = m.cfg.Update(func(c *config.Config) {
-		if strings.TrimSpace(c.Apache.Binary) == "" || c.Apache.Binary == "httpd" || c.Apache.Binary == "apache2" {
-			c.Apache.Binary = binary
-		}
-		c.Apache = config.ResolveApache(c.Apache)
-	})
-	slog.Info("Apache 安装完成", "version", v, "binary", binary)
-	return nil
+	return res
 }

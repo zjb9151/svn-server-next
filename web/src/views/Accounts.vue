@@ -39,6 +39,7 @@
         <el-table-column label="状态" width="90">
           <template #default="{ row }"><span class="chip" :class="row.enabled ? 'ok' : ''">{{ row.enabled ? '已启用' : '已停用' }}</span></template>
         </el-table-column>
+        <el-table-column label="最后登录时间" width="170"><template #default="{ row }">{{ fmtTime(row.last_login_at) }}</template></el-table-column>
         <el-table-column label="密码修改时间" width="170"><template #default="{ row }">{{ fmtTime(row.password_at) }}</template></el-table-column>
         <el-table-column label="操作" width="200" align="right" v-if="isAdmin">
           <template #default="{ row }">

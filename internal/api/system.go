@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/zjb9151/svn-server-next/internal/autostart"
 	"github.com/zjb9151/svn-server-next/internal/config"
 	"github.com/zjb9151/svn-server-next/internal/logx"
 	"github.com/zjb9151/svn-server-next/internal/model"
@@ -42,6 +43,7 @@ func (s *Server) dashboard(c *gin.Context) {
 	ok(c, gin.H{
 		"repos": repos, "accounts": accounts, "groups": groups, "alerts": alerts,
 		"backups_7d": backups7, "hook_failures_7d": hookFail7,
+		"repo_size_total": s.totalReposSize(),
 		"certs_attention": expiring, "recent_alerts": recentAlerts, "recent_audit": recentAudit,
 		"services":   s.svc.Status(),
 		"components": s.app.Components.AllStatus(),
@@ -117,15 +119,14 @@ func (s *Server) resolveAlerts(c *gin.Context) {
 }
 
 func (s *Server) getSettings(c *gin.Context) {
-	ok(c, gin.H{"config": s.app.Cfg.Get(), "config_file": s.app.Cfg.Path(), "components": s.app.Components.AllStatus()})
+	ok(c, gin.H{"config": s.app.Cfg.Get(), "config_file": s.app.Cfg.Path(), "components": s.app.Components.AllStatus(), "os": runtime.GOOS})
 }
 
 // settingsInput is the subset of configuration editable from the Web UI.
 // Storage paths, database DSN and listen address require editing the config file and a restart.
 type settingsInput struct {
 	Server struct {
-		SessionTimeoutMinutes int    `json:"session_timeout_minutes"`
-		PublicHost            string `json:"public_host"`
+		SessionTimeoutMinutes int `json:"session_timeout_minutes"`
 	} `json:"server"`
 	Storage    StorageInput            `json:"storage"`
 	Log        config.LogConfig        `json:"log"`
@@ -152,7 +153,6 @@ func (s *Server) saveSettings(c *gin.Context) {
 	old := s.app.Cfg.Get()
 	next, err := s.app.Cfg.Update(func(cfg *config.Config) {
 		cfg.Server.SessionTimeoutMinutes = in.Server.SessionTimeoutMinutes
-		cfg.Server.PublicHost = strings.TrimSpace(in.Server.PublicHost)
 		cfg.Storage.ReposDir = strings.TrimSpace(in.Storage.ReposDir)
 		cfg.Storage.BackupDir = strings.TrimSpace(in.Storage.BackupDir)
 		in.Log.File = cfg.Log.File
@@ -174,6 +174,7 @@ func (s *Server) saveSettings(c *gin.Context) {
 	logx.SetLevel(next.Log.Level)
 	s.app.RefreshSVN()
 	s.app.Components.InvalidateLocal()
+	_ = s.app.SyncExternalLinks()
 	s.app.Audit(actor(c), "system", "settings", "config", "", true)
 	if err := s.svc.Apply(); err != nil {
 		// keep the saved settings but surface the service error so the admin can fix or revert
@@ -192,7 +193,40 @@ func (s *Server) applyServices(c *gin.Context) {
 		return
 	}
 	s.app.Audit(actor(c), "system", "apply-services", "", "", true)
-	ok(c, s.svc.Status())
+	ok(c, gin.H{"services": s.svc.Status(), "autostart": autostart.Query(s.app.ExeBin, s.app.Cfg.Path())})
+}
+
+// getAutostart reports whether the Web management service is registered to start at boot/logon.
+func (s *Server) getAutostart(c *gin.Context) {
+	ok(c, autostart.Query(s.app.ExeBin, s.app.Cfg.Path()))
+}
+
+// setAutostart enables or disables boot/logon auto start of the Web management service.
+func (s *Server) setAutostart(c *gin.Context) {
+	var in struct {
+		Enabled bool `json:"enabled"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	exe, cfg := s.app.ExeBin, s.app.Cfg.Path()
+	var st autostart.Status
+	var err error
+	if in.Enabled {
+		st, err = autostart.Enable(exe, cfg)
+	} else {
+		err = autostart.Disable(exe, cfg)
+		st = autostart.Query(exe, cfg)
+	}
+	if err != nil {
+		st.Error = err.Error()
+		s.app.Audit(actor(c), "system", "autostart", autostart.Name, err.Error(), false)
+		fail(c, http.StatusInternalServerError, "设置开机自启失败: "+err.Error())
+		return
+	}
+	_, _ = s.app.Cfg.Update(func(cc *config.Config) { cc.Server.Autostart = in.Enabled })
+	s.app.Audit(actor(c), "system", "autostart", autostart.Name, map[bool]string{true: "开启开机自启", false: "关闭开机自启"}[in.Enabled], true)
+	ok(c, st)
 }
 
 func (s *Server) controlService(c *gin.Context) {

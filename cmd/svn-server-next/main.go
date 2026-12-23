@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/zjb9151/svn-server-next/internal/api"
+	"github.com/zjb9151/svn-server-next/internal/autostart"
 	"github.com/zjb9151/svn-server-next/internal/components"
 	"github.com/zjb9151/svn-server-next/internal/config"
 	"github.com/zjb9151/svn-server-next/internal/core"
@@ -115,11 +116,19 @@ func serve(cfgPath string) error {
 		return err
 	}
 	slog.Info("svn-server-next 启动", "version", version, "config", store.Path())
+	if cfg.Server.Autostart {
+		if _, err := autostart.Ensure(store.Path(), exePath()); err != nil {
+			slog.Warn("同步开机自启设置失败", "err", err)
+		}
+	}
 	if err := initAdmin(app); err != nil {
 		return err
 	}
 	if err := app.SeedTemplates(); err != nil {
 		slog.Warn("初始化钩子模板失败", "err", err)
+	}
+	if err := app.SyncExternalLinks(); err != nil {
+		slog.Warn("同步外部仓库目录链接失败", "err", err)
 	}
 	if v, err := app.SVN.Version(); err != nil {
 		slog.Warn("未检测到 Subversion 命令行工具，仓库相关功能不可用", "err", err)
@@ -141,13 +150,18 @@ func serve(cfgPath string) error {
 	}
 	// Refresh the online component version cache in the background and re-apply the
 	// services after an online install/update so new binaries take effect immediately.
-	app.Components.SetBeforeInstall(func(name string) {
+	app.Components.SetBeforeInstall(func(name, action string) {
 		svc.StopComponent(name)
 	})
-	app.Components.SetAfterInstall(func(name string) {
+	app.Components.SetAfterInstall(func(name, action string) {
 		app.RefreshSVN()
 		if name == components.SVN {
 			app.ResolveAlerts("subversion")
+		}
+		// After an uninstall there is nothing to start: the component's files are gone
+		// and its path was cleared. Re-applying would only raise "not found" errors.
+		if action == "uninstall" {
+			return
 		}
 		if err := svc.Apply(); err != nil {
 			slog.Warn("组件安装后应用服务失败", "component", name, "err", err)
@@ -158,6 +172,7 @@ func serve(cfgPath string) error {
 	app.Components.Checker().Start(compCtx)
 	app.StartScheduler()
 	app.AddJob("@every 30s", "monitor", svc.Monitor)
+	app.AddJob("@every 30s", "svn-login-scan", svc.ScanLoginLogs)
 	app.AddJob("17 3 * * *", "cert-check", app.CheckCerts)
 	app.AddJob("37 4 * * *", "log-cleanup", app.CleanupLogs)
 	go app.CheckCerts()

@@ -38,8 +38,10 @@ type App struct {
 }
 
 // SVNBinDir returns the Subversion directory that should be used for the given configuration.
+// A configured directory that no longer holds svnadmin falls back to the copy on PATH so a
+// stale setting (an interrupted install, a cleaned-up directory) does not disable SVN.
 func (a *App) SVNBinDir(cfg config.Config) string {
-	return config.NormalizeSVNBinDir(cfg.SVN.BinDir)
+	return config.FallbackSVNBinDir(cfg.SVN.BinDir)
 }
 
 // ApacheConfig returns the Apache settings with the program paths resolved from disk (managed mode only).
@@ -60,7 +62,7 @@ func New(cfg *config.Store, db *gorm.DB, box *secret.Box, exe string) *App {
 		Cfg:       cfg,
 		DB:        db,
 		Box:       box,
-		SVN:       &svn.Client{BinDir: cfg.Get().SVN.BinDir},
+		SVN:       &svn.Client{BinDir: config.FallbackSVNBinDir(cfg.Get().SVN.BinDir)},
 		ExeBin:    exe,
 		backupRun: map[uint]bool{},
 	}

@@ -42,7 +42,10 @@
           </template>
           <el-form-item label="HTTPS 端口"><el-input-number v-model="cfg.apache.https_port" :min="1" :max="65535" /></el-form-item>
           <el-form-item label="HTTP 强制跳转 HTTPS"><el-switch v-model="cfg.apache.force_https" /></el-form-item>
-          <el-form-item label="站点域名 (ServerName)"><el-input v-model="cfg.apache.server_name" /></el-form-item>
+          <el-form-item label="站点域名">
+            <el-input v-model="cfg.apache.server_name" placeholder="例如 svn.example.com，留空使用 localhost" />
+            <span class="muted" style="display: block; margin-top: 4px">同时用于 Apache ServerName、检出地址和 SVN 认证域（Realm）；留空或 localhost 时检出地址自动取当前访问地址</span>
+          </el-form-item>
           <el-form-item label="访问路径前缀"><el-input v-model="cfg.apache.location_path" placeholder="/svn" /></el-form-item>
           <el-form-item label="Apache 运行模式">
             <el-radio-group v-model="cfg.apache.mode">
@@ -57,9 +60,6 @@
             <el-form-item label="配置检测命令"><el-input v-model="testCmd" placeholder="apachectl -t" /></el-form-item>
             <el-form-item label="重载命令"><el-input v-model="reloadCmd" placeholder="systemctl reload apache2" /></el-form-item>
           </template>
-          <el-divider content-position="left">访问地址</el-divider>
-          <el-form-item label="对外主机名"><el-input v-model="cfg.server.public_host" placeholder="用于生成检出地址，留空则自动识别" /></el-form-item>
-          <el-form-item label="SVN Realm"><el-input v-model="cfg.svn.realm" /></el-form-item>
           <el-divider content-position="left">仓库存储目录（修改后需重启生效）</el-divider>
           <el-form-item label="仓库存储目录"><el-input v-model="cfg.storage.repos_dir" placeholder="例如: D:\svn-repos" /></el-form-item>
           <el-form-item label="备份目录"><el-input v-model="cfg.storage.backup_dir" placeholder="例如: D:\svn-backups" /></el-form-item>
@@ -72,7 +72,13 @@
           <template #title>本程序不内置 Subversion 与 Apache 组件</template>
           <div style="font-size: 12px; line-height: 1.7">
             请在下方指定本地已安装的组件路径（Subversion 为包含 svnadmin/svnserve 的 bin 目录，Apache 为安装根目录），
-            也可点击「在线安装」自动下载并安装到该目录；检测到新版时可点击「在线更新」升级到最新版本。
+            也可点击「在线安装」自动下载并安装到该目录；检测到新版时可点击「在线更新」升级到最新版本，
+            不再需要时可点击「卸载」删除已安装的程序文件（仓库数据与配置保留）。
+          </div>
+          <div v-if="isLinux" style="font-size: 12px; line-height: 1.7; margin-top: 6px">
+            Linux 上的在线安装会把组件<b>独立安装到上面填写的目录</b>：程序从软件源下载安装包并解包到该目录，
+            不写入 /usr、/etc，也不需要 root 权限；留空时安装到 <span class="mono">数据目录/runtime/&lt;组件&gt;</span>。
+            目标目录必须可写，且不能位于 /usr、/etc、/bin、/lib、/var 等系统目录（这类路径会自动改用上面的默认目录）。
           </div>
         </el-alert>
 
@@ -92,11 +98,11 @@
             </div>
             <div class="comp-actions">
               <el-button size="small" :loading="checking" @click="checkUpdates">重新检测</el-button>
-              <el-button
+	              <el-button
                 v-if="!c.installed"
                 size="small"
                 type="primary"
-                :loading="busy[c.component]"
+                :loading="busy[c.component] || !!c.task?.running"
                 :disabled="!isAdmin"
                 @click="startTask(c, 'install')"
               >在线安装</el-button>
@@ -104,10 +110,28 @@
                 v-else-if="c.update_available"
                 size="small"
                 type="warning"
-                :loading="busy[c.component]"
+                :loading="busy[c.component] || !!c.task?.running"
                 :disabled="!isAdmin"
                 @click="startTask(c, 'update')"
               >在线更新到 {{ c.latest_version }}</el-button>
+              <el-popconfirm
+                v-if="c.installed && c.uninstallable"
+                width="300"
+                :title="`确定卸载 ${c.label}？将停止相关服务并删除已安装的程序文件，仓库数据不受影响。`"
+                confirm-button-text="卸载"
+                cancel-button-text="取消"
+                @confirm="startTask(c, 'uninstall')"
+              >
+                <template #reference>
+                  <el-button
+                    size="small"
+                    type="danger"
+                    plain
+                    :loading="busy[c.component] || !!c.task?.running"
+                    :disabled="!isAdmin"
+                  >卸载</el-button>
+                </template>
+              </el-popconfirm>
             </div>
           </div>
 
@@ -116,7 +140,9 @@
               <el-input
                 :model-value="pathOf(c.component)"
                 :disabled="!isAdmin"
-                :placeholder="c.component === 'svn' ? '例如: D:\\svn-server-next\\data\\runtime\\svn' : '例如: D:\\svn-server-next\\data\\runtime\\apache'"
+                :placeholder="c.component === 'svn'
+                  ? (isLinux ? '例如: /opt/svn-server/svn（留空则用数据目录/runtime/svn）' : '例如: D:\\svn-server-next\\data\\runtime\\svn')
+                  : (isLinux ? '例如: /opt/svn-server/apache（留空则用数据目录/runtime/apache）' : '例如: D:\\svn-server-next\\data\\runtime\\apache')"
                 clearable
                 @update:model-value="setPath(c.component, $event)"
               />
@@ -124,6 +150,9 @@
                 {{ c.component === 'svn'
                   ? '填写包含 svnadmin、svnserve、svnlook 等可执行文件的目录，也可直接粘贴可执行文件路径（自动识别目录）。留空使用 PATH。'
                   : '填写 Apache 安装根目录（包含 bin、modules 子目录），也可直接粘贴 httpd 可执行文件路径（自动识别根目录）。' }}
+              </span>
+              <span v-if="isLinux" class="muted" style="display: block; margin-top: 2px">
+                在线安装会把组件解包到这个目录（不需要 root）；留空时安装到数据目录下的 runtime 子目录。
               </span>
             </el-form-item>
             <el-form-item v-if="c.component === 'apache' && cfg.apache.binary" label="httpd 程序">
@@ -139,6 +168,7 @@
             <span v-if="c.local_version">本地版本：<b>{{ c.local_version }}</b></span>
             <span v-if="c.latest_version">最新版本：<b>{{ c.latest_version }}</b></span>
             <span v-if="c.download_size">安装包：{{ fmtSize(c.download_size) }}</span>
+            <span v-if="c.installed && !c.uninstallable" class="muted">该组件来自系统 PATH 或外部部署，不受本程序管理，无法在线卸载</span>
           </div>
           <div v-if="c.local_error" class="comp-err">本地检测：{{ c.local_error }}</div>
           <div v-if="c.check_error" class="comp-err">在线检测：{{ c.check_error }}</div>
@@ -183,6 +213,31 @@
         <div class="toolbar">
           <el-button icon="Refresh" @click="loadStatus">刷新</el-button>
           <el-button v-if="isAdmin" type="primary" @click="applyServices">重新生成配置并重载服务</el-button>
+        </div>
+        <div v-if="autostart" class="autostart-box">
+          <div class="autostart-main">
+            <div class="autostart-title">
+              <span>开机自启</span>
+              <el-tag :type="autostart.enabled ? 'success' : 'info'" size="small">{{ autostart.enabled ? '已开启' : '未开启' }}</el-tag>
+            </div>
+            <div class="muted">
+              {{ autostart.supported
+                ? `将 ${autostart.name}（Web 管理服务）注册为${autostart.mechanism}，${autostart.detail}`
+                : `当前系统不支持设置开机自启：${autostart.detail}` }}
+            </div>
+            <div v-if="autostart.supported" class="muted" style="margin-top: 2px">
+              位置：<span class="mono">{{ autostart.location }}</span>
+            </div>
+            <div v-if="autostart.error" class="autostart-err">{{ autostart.error }}</div>
+          </div>
+          <el-switch
+            :model-value="autostart.enabled"
+            :loading="autostartBusy"
+            :disabled="!isAdmin || !autostart.supported"
+            active-text="开启"
+            inactive-text="关闭"
+            @change="toggleAutostart"
+          />
         </div>
         <el-descriptions v-if="status" :column="3" border size="small" style="margin-bottom: 12px">
           <el-descriptions-item label="主机">{{ status.hostname }}</el-descriptions-item>
@@ -239,7 +294,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { fmtTime, fmtSize } from '../api'
@@ -255,6 +310,8 @@ const reloadCmd = ref('')
 const saving = ref(false)
 const status = ref(null)
 const alerts = ref([])
+const autostart = ref(null)
+const autostartBusy = ref(false)
 const sysLogs = ref([])
 const logKw = ref('')
 const logLines = ref(500)
@@ -264,6 +321,8 @@ const components = ref([])
 const busy = ref({})
 const checking = ref(false)
 const lastChecked = ref(null)
+const serverOS = ref('')
+const isLinux = computed(() => serverOS.value && serverOS.value !== 'windows')
 let pollTimer = null
 
 // pathOf binds the path field of a component to the matching configuration entry.
@@ -282,6 +341,7 @@ async function load() {
   const d = await http.get('/system/settings')
   cfg.value = d.config
   configFile.value = d.config_file
+  serverOS.value = d.os || ''
   modules.value = (d.config.apache.modules || []).map((m) => `${m.name} ${m.file}`).join('\n')
   testCmd.value = (d.config.apache.test_command || []).join(' ')
   reloadCmd.value = (d.config.apache.reload_command || []).join(' ')
@@ -339,8 +399,14 @@ async function checkUpdates() {
 async function startTask(comp, action) {
   busy.value[comp.component] = true
   try {
-    await http.post(`/system/components/${comp.component}/install`, { action, path: pathOf(comp.component) || '' })
-    ElMessage.info(action === 'install' ? `开始在线安装 ${comp.label}` : `开始在线更新 ${comp.label}`)
+    const body = action === 'uninstall' ? { action } : { action, path: pathOf(comp.component) || '' }
+    await http.post(`/system/components/${comp.component}/install`, body)
+    const msg = {
+      install: `开始在线安装 ${comp.label}`,
+      update: `开始在线更新 ${comp.label}`,
+      uninstall: `开始卸载 ${comp.label}`,
+    }
+    ElMessage.info(msg[action])
     startPoll()
   } finally {
     busy.value[comp.component] = false
@@ -360,7 +426,7 @@ function startPoll() {
         if (failed) ElMessage.error(`${failed.label}: ${failed.task.error || failed.task.message}`)
         else {
           const done = list.find((c) => c.task && c.task.phase === 'done')
-          if (done) ElMessage.success(`${done.label} 处理完成`)
+          if (done) ElMessage.success(done.task.action === 'uninstall' ? `${done.label} 已卸载` : `${done.label} 处理完成`)
         }
         // Refresh configuration (paths may have been filled in) and service status.
         await load()
@@ -379,7 +445,22 @@ function stopPoll() {
 }
 
 async function loadStatus() {
-  ;[status.value, alerts.value] = await Promise.all([http.get('/system/status'), http.get('/alerts')])
+  ;[status.value, alerts.value, autostart.value] = await Promise.all([
+    http.get('/system/status'),
+    http.get('/alerts'),
+    http.get('/system/autostart'),
+  ])
+}
+async function toggleAutostart(on) {
+  autostartBusy.value = true
+  try {
+    autostart.value = await http.post('/system/autostart', { enabled: on })
+    ElMessage.success(on ? '已开启开机自启' : '已关闭开机自启')
+  } catch (e) {
+    autostart.value = { ...(autostart.value || {}), enabled: !on, error: e.response?.data?.message || String(e) }
+  } finally {
+    autostartBusy.value = false
+  }
 }
 async function applyServices() {
   await http.post('/system/services/apply')
@@ -414,6 +495,34 @@ onBeforeUnmount(stopPoll)
 .tabs-panel {
   padding: 0;
   overflow: hidden;
+}
+.autostart-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  background: #fafcfe;
+}
+.autostart-main {
+  min-width: 0;
+}
+.autostart-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+.autostart-err {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #d03050;
+  word-break: break-all;
 }
 .settings-tabs :deep(.el-tabs__header) {
   margin: 0;
@@ -464,7 +573,6 @@ onBeforeUnmount(stopPoll)
   padding: 16px 18px;
   margin-bottom: 16px;
   background: #fff;
-  max-width: 900px;
 }
 .comp-head {
   display: flex;

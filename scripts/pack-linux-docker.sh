@@ -1,16 +1,18 @@
 #!/bin/bash
-# Docker-based build script for Linux third-party bundle
+# Docker-based build helper for local Linux third-party components.
 # This script creates a temporary container with Subversion and Apache,
-# extracts the necessary files, and creates the bundle.
+# extracts the necessary files into third_party/linux-amd64, and archives
+# them under third_party so the paths can be selected in Settings.
 
 set -eu
 
 cd "$(dirname "$0")/.."
 
+ROOT="$PWD"
 OUTPUT_DIR="third_party/linux-amd64"
 TMP_CONTAINER="svn-bundle-builder"
 
-echo "=== 创建 Linux 第三方组件包 ==="
+echo "=== 创建 Linux 第三方组件目录 ==="
 echo "输出目录: $OUTPUT_DIR"
 
 # 创建临时目录
@@ -70,13 +72,18 @@ else
 fi
 
 echo "4. 复制文件到输出目录..."
-cp -r "$WORK_DIR"/* "$OUTPUT_DIR/"
+rm -f "$WORK_DIR/READY"
+rm -rf "$ROOT/$OUTPUT_DIR"
+mkdir -p "$ROOT/$OUTPUT_DIR"
+cp -r "$WORK_DIR"/* "$ROOT/$OUTPUT_DIR/"
 
-echo "5. 打包..."
-cd "$OUTPUT_DIR"
-zip -qr "../../internal/bundle/assets/runtime-linux-amd64.zip" .
+echo "5. 归档到本地 third_party ..."
+ZIP_PATH="$ROOT/third_party/runtime-linux-amd64.zip"
+mkdir -p "$(dirname "$ZIP_PATH")"
+rm -f "$ZIP_PATH"
+(cd "$ROOT/$OUTPUT_DIR" && zip -qr "$ZIP_PATH" .)
 
 echo "=== 完成 ==="
-echo "打包文件: internal/bundle/assets/runtime-linux-amd64.zip"
-echo "请运行以下命令完成构建:"
-echo "  GOOS=linux GOARCH=amd64 VERSION=1.0.0 scripts/build.sh"
+echo "组件目录: $OUTPUT_DIR"
+echo "归档文件: third_party/runtime-linux-amd64.zip"
+echo "请在「系统设置 → 运行组件」中把路径指向该目录，或直接使用在线安装。"

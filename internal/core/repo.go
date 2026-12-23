@@ -3,10 +3,14 @@ package core
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -55,10 +59,20 @@ type RepoInput struct {
 	Description string `json:"description"`
 	// Layout creates trunk/branches/tags in r1 when true.
 	Layout bool `json:"layout"`
+	// Path registers an existing on-disk repository instead of creating a new one.
+	Path string `json:"path,omitempty"`
+	// KeepInPlace registers the repository in its current directory instead of moving a
+	// copy into repos_dir. svnserve and Apache still reach it because a directory link is
+	// created at <repos_dir>/<name> pointing at the original location.
+	KeepInPlace bool `json:"keep_in_place,omitempty"`
 }
 
 // CreateRepo runs svnadmin create, installs hook entry scripts and records the repository.
+// When in.Path points at an existing native repository it is imported (see ImportRepo).
 func (a *App) CreateRepo(in RepoInput, act Actor) (*model.SvnRepo, error) {
+	if strings.TrimSpace(in.Path) != "" {
+		return a.ImportRepo(in.Path, in, act)
+	}
 	if err := validName("仓库", in.Name); err != nil {
 		return nil, err
 	}
@@ -101,6 +115,359 @@ func (a *App) CreateRepo(in RepoInput, act Actor) (*model.SvnRepo, error) {
 	return r, a.SyncAccess()
 }
 
+// isEmptyRepo reports whether path is a readable native SVN repository with no commits.
+func (a *App) isEmptyRepo(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	rev, err := a.SVN.Youngest(path)
+	return err == nil && rev == 0
+}
+
+func (a *App) hasCommits(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	rev, err := a.SVN.Youngest(path)
+	return err == nil && rev > 0
+}
+
+// validRepoDir reports whether dir is a readable native SVN repository.
+func (a *App) validRepoDir(dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, "format")); err != nil {
+		return errors.New("指定的目录不是有效的 SVN 仓库")
+	}
+	if _, err := a.SVN.Youngest(dir); err != nil {
+		return fmt.Errorf("指定的目录不是有效的 SVN 仓库: %w", err)
+	}
+	return nil
+}
+
+// ImportRepo registers an existing native repository found on disk. svnserve and Apache
+// expose repositories from <repos_dir>/<name>, so a repository located elsewhere (or
+// renamed on import) is either copied/moved into that location or, when in.KeepInPlace is
+// set, left where it is and reached through a directory link. An empty placeholder left by
+// an earlier failed import (revision 0) is replaced by the real repository.
+func (a *App) ImportRepo(srcPath string, in RepoInput, act Actor) (*model.SvnRepo, error) {
+	if err := validName("仓库", in.Name); err != nil {
+		return nil, err
+	}
+	srcAbs, err := filepath.Abs(strings.TrimSpace(srcPath))
+	if err != nil {
+		return nil, fmt.Errorf("仓库路径无效: %w", err)
+	}
+	// A scan of repos_dir can also report a kept-in-place repository through its alias
+	// link; when the admin re-imports or keeps it, make sure the path is recognized.
+	viaLink := false
+	if target := linkTarget(srcAbs); target != "" {
+		if abs, err := filepath.Abs(target); err == nil {
+			srcAbs = abs
+			viaLink = true
+		}
+	}
+	if err := a.validRepoDir(srcAbs); err != nil {
+		return nil, err
+	}
+	if (in.KeepInPlace || viaLink) && !sameDir(srcAbs, a.RepoPath(in.Name)) {
+		in.KeepInPlace = true
+		return a.importRepoInPlace(srcAbs, in, act)
+	}
+	dest := a.RepoPath(in.Name)
+
+	r, regErr := a.GetRepoByName(in.Name)
+	replacing := false
+	prevPath := ""
+	if regErr == nil {
+		if !sameDir(r.Path, dest) || !a.isEmptyRepo(r.Path) || sameDir(srcAbs, r.Path) {
+			return nil, errors.New("仓库名称已存在")
+		}
+		replacing = true
+		prevPath = r.Path
+	}
+	if !sameDir(srcAbs, dest) {
+		if _, err := os.Stat(dest); err == nil && !replacing && !a.isEmptyRepo(dest) {
+			return nil, errors.New("目标位置已存在同名目录: " + dest)
+		}
+	}
+
+	type displacedDir struct{ orig, backup string }
+	var backups []displacedDir
+	displace := func(p string) error {
+		if _, err := os.Stat(p); err != nil {
+			return nil
+		}
+		bak := p + ".empty-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		if err := os.Rename(p, bak); err != nil {
+			return err
+		}
+		backups = append(backups, displacedDir{p, bak})
+		return nil
+	}
+	restore := func() {
+		for i := len(backups) - 1; i >= 0; i-- {
+			_ = os.Rename(backups[i].backup, backups[i].orig)
+		}
+	}
+	restoreSource := func() {
+		if sameDir(srcAbs, dest) {
+			return
+		}
+		if _, err := os.Stat(dest); err != nil {
+			return
+		}
+		if err := os.Rename(dest, srcAbs); err != nil {
+			if cerr := copyDir(dest, srcAbs); cerr == nil {
+				_ = os.RemoveAll(dest)
+			}
+		}
+	}
+
+	if !sameDir(srcAbs, dest) {
+		if err := displace(dest); err != nil {
+			return nil, fmt.Errorf("无法替换空仓库目录: %w", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			restore()
+			return nil, err
+		}
+		if err := os.Rename(srcAbs, dest); err != nil {
+			// Different volume: copy the tree and remove the source on success.
+			if cerr := copyDir(srcAbs, dest); cerr != nil {
+				_ = os.RemoveAll(dest)
+				restore()
+				return nil, fmt.Errorf("移动仓库目录失败: %w", cerr)
+			}
+			_ = os.RemoveAll(srcAbs)
+		}
+	}
+
+	if replacing {
+		r.Path = dest
+		r.External = false
+		if in.Description != "" {
+			r.Description = in.Description
+		}
+	} else {
+		r = &model.SvnRepo{
+			Name: in.Name, Description: in.Description, Path: dest, Enabled: true,
+			SvnEnabled: true, HTTPEnabled: true,
+			AllowRevpropChange: a.Cfg.Get().Hooks.DefaultAllowRevpropChange,
+		}
+	}
+	if err := a.DB.Save(r).Error; err != nil {
+		if replacing {
+			r.Path = prevPath
+		}
+		restoreSource()
+		restore()
+		return nil, err
+	}
+	if err := a.InstallHookEntries(r); err != nil {
+		if replacing {
+			r.Path = prevPath
+		} else {
+			a.DB.Delete(r)
+		}
+		restoreSource()
+		restore()
+		return nil, err
+	}
+	for _, b := range backups {
+		_ = os.RemoveAll(b.backup)
+	}
+	a.Chown(dest, true)
+	detail := dest
+	if replacing {
+		detail = "替换空仓库: " + dest
+	}
+	a.Audit(act, "repo", "import", in.Name, detail, true)
+	return r, a.SyncAccess()
+}
+
+// importRepoInPlace registers a repository that stays in its original directory. The
+// service configuration only exposes <repos_dir> to svnserve (and mod_dav_svn), so a
+// directory link at <repos_dir>/<name> keeps the repository reachable under its URL
+// without copying (or moving) the data.
+func (a *App) importRepoInPlace(srcAbs string, in RepoInput, act Actor) (*model.SvnRepo, error) {
+	dest := a.RepoPath(in.Name)
+
+	var displaced []struct{ orig, backup string } // empty placeholders moved aside
+	restore := func() {
+		for i := len(displaced) - 1; i >= 0; i-- {
+			_ = os.Rename(displaced[i].backup, displaced[i].orig)
+		}
+	}
+	discard := func() {
+		for _, d := range displaced {
+			_ = removeDirLink(d.backup)
+			_ = os.RemoveAll(d.backup)
+		}
+	}
+
+	r, regErr := a.GetRepoByName(in.Name)
+	replacing := false
+	prevPath := ""
+	prevExternal := false
+	if regErr == nil {
+		// An empty placeholder created by an earlier failed import may be replaced; a
+		// registered repository that already holds commits keeps its name.
+		if !a.isEmptyRepo(r.Path) || sameDir(r.Path, srcAbs) {
+			return nil, errors.New("仓库名称已存在")
+		}
+		replacing = true
+		prevPath = r.Path
+		prevExternal = r.External
+	}
+
+	linked := false
+	if !sameDir(srcAbs, dest) {
+		if _, err := os.Stat(dest); err == nil {
+			// The alias location must be free. A link that already points at this very
+			// repository (found through a repos_dir scan) is kept as-is; an empty
+			// placeholder from a failed import is moved aside; anything else is refused.
+			if isDirLink(dest) && sameDir(linkTarget(dest), srcAbs) {
+				// already aliased
+			} else if !a.isEmptyRepo(dest) {
+				return nil, errors.New("目标位置已存在同名目录: " + dest)
+			} else {
+				bak := dest + ".empty-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+				if err := os.Rename(dest, bak); err != nil {
+					return nil, fmt.Errorf("无法替换空仓库目录: %w", err)
+				}
+				displaced = append(displaced, struct{ orig, backup string }{dest, bak})
+				if err := createDirLink(srcAbs, dest); err != nil {
+					restore()
+					return nil, fmt.Errorf("创建仓库目录链接失败: %w", err)
+				}
+				linked = true
+			}
+		} else {
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				restore()
+				return nil, err
+			}
+			if err := createDirLink(srcAbs, dest); err != nil {
+				restore()
+				return nil, fmt.Errorf("创建仓库目录链接失败: %w", err)
+			}
+			linked = true
+		}
+	}
+
+	if replacing {
+		r.Path = srcAbs
+		r.External = true
+		if in.Description != "" {
+			r.Description = in.Description
+		}
+	} else {
+		r = &model.SvnRepo{
+			Name: in.Name, Description: in.Description, Path: srcAbs, Enabled: true, External: true,
+			SvnEnabled: true, HTTPEnabled: true,
+			AllowRevpropChange: a.Cfg.Get().Hooks.DefaultAllowRevpropChange,
+		}
+	}
+	fail := func(err error) (*model.SvnRepo, error) {
+		if replacing {
+			r.Path = prevPath
+			r.External = prevExternal
+			a.DB.Save(r)
+		} else {
+			a.DB.Delete(r)
+		}
+		if linked {
+			_ = removeDirLink(dest)
+		}
+		restore()
+		return nil, err
+	}
+	if err := a.DB.Save(r).Error; err != nil {
+		return fail(err)
+	}
+	if err := a.InstallHookEntries(r); err != nil {
+		return fail(err)
+	}
+	discard()
+	a.Chown(srcAbs, true)
+	detail := srcAbs + "（保留原目录，已创建目录链接 " + dest + "）"
+	if replacing {
+		detail = "替换空仓库: " + detail
+	}
+	a.Audit(act, "repo", "import", in.Name, detail, true)
+	return r, a.SyncAccess()
+}
+
+// SyncExternalLinks ensures every kept-in-place repository has a directory link at
+// <repos_dir>/<name>. It is called after storage settings change so changed repos_dir
+// locations keep exposing external repositories.
+func (a *App) SyncExternalLinks() error {
+	var repos []model.SvnRepo
+	if err := a.DB.Where("external = ?", true).Find(&repos).Error; err != nil {
+		return err
+	}
+	for _, r := range repos {
+		dest := a.RepoPath(r.Name)
+		if sameDir(dest, r.Path) || (isDirLink(dest) && sameDir(linkTarget(dest), r.Path)) {
+			continue
+		}
+		if _, err := os.Stat(dest); err == nil {
+			continue // never overwrite an unrelated entry
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return err
+		}
+		if err := createDirLink(r.Path, dest); err != nil {
+			return fmt.Errorf("创建仓库目录链接失败 (%s): %w", r.Name, err)
+		}
+	}
+	return nil
+}
+
+func sameDir(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// copyDir recursively copies src into dst (used when a move crosses filesystems).
+func copyDir(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if !d.Type().IsRegular() {
+			return nil // skip symlinks / special files
+		}
+		in, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			out.Close()
+			return err
+		}
+		return out.Close()
+	})
+}
+
 // ScanResult holds the result of scanning repositories.
 type ScanResult struct {
 	Found    []ScanRepo  `json:"found"`    // repositories found on disk
@@ -112,6 +479,9 @@ type ScanResult struct {
 type ScanRepo struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
+	// Outside reports that the repository lives outside the configured repos_dir, so
+	// importing it requires choosing between copying it in and keeping it in place.
+	Outside bool `json:"outside"`
 }
 
 type ScanError struct {
@@ -121,8 +491,9 @@ type ScanError struct {
 
 // ScanRepos scans a directory for native repositories.
 func (a *App) ScanRepos(dir string, act Actor) (*ScanResult, error) {
+	reposDir := a.Cfg.Get().Storage.ReposDir
 	if dir == "" {
-		dir = a.Cfg.Get().Storage.ReposDir
+		dir = reposDir
 	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -130,18 +501,60 @@ func (a *App) ScanRepos(dir string, act Actor) (*ScanResult, error) {
 	}
 	result := &ScanResult{Found: []ScanRepo{}, Imported: []string{}, Existing: []string{}, Failed: []ScanError{}}
 	for _, e := range ents {
-		if !e.IsDir() {
-			continue
-		}
 		name := e.Name()
 		path := filepath.Join(dir, name)
+		// Directory links (a kept-in-place repository's alias in repos_dir) are not
+		// reported as directories by ReadDir on every platform, so check the link too.
+		if !e.IsDir() && !isDirLink(path) {
+			continue
+		}
 		// Check if it's a valid SVN repo
 		if _, err := os.Stat(filepath.Join(path, "format")); err != nil {
 			continue
 		}
-		result.Found = append(result.Found, ScanRepo{Name: name, Path: path})
+		result.Found = append(result.Found, ScanRepo{Name: name, Path: path, Outside: !a.insideReposDir(path)})
+		if reg, err := a.GetRepoByName(name); err == nil {
+			// An empty registered placeholder may be replaced by a real repository found
+			// elsewhere; only mark it existing when the scanned path itself is registered,
+			// the registered repository has commits, or the scanned copy is also empty.
+			if a.registeredAt(reg, path) || !a.isEmptyRepo(reg.Path) || !a.hasCommits(path) {
+				result.Existing = append(result.Existing, name)
+			}
+		}
 	}
 	return result, nil
+}
+
+// registeredAt reports whether a scanned path already refers to the registered repository,
+// following directory links so an external repository found through its alias still counts
+// as registered.
+func (a *App) registeredAt(reg *model.SvnRepo, path string) bool {
+	if sameDir(reg.Path, path) {
+		return true
+	}
+	if target := linkTarget(path); target != "" && sameDir(reg.Path, target) {
+		return true
+	}
+	return false
+}
+
+// insideReposDir reports whether path is a repository located directly inside repos_dir.
+// A directory link inside repos_dir that points elsewhere counts as outside: such a
+// repository is only reachable through its link and is best kept in its original place.
+func (a *App) insideReposDir(path string) bool {
+	dir := a.Cfg.Get().Storage.ReposDir
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	parent, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	return sameDir(filepath.Dir(abs), parent) && linkTarget(abs) == ""
 }
 
 // ImportRepos registers existing native repositories found in repos_dir that are not yet managed.
@@ -155,25 +568,24 @@ func (a *App) ImportRepos(act Actor) ([]string, error) {
 		if err := validName("仓库", repo.Name); err != nil {
 			continue
 		}
-		if _, err := a.GetRepoByName(repo.Name); err == nil {
+		if containsString(result.Existing, repo.Name) {
 			continue
 		}
-		if _, err := a.SVN.Youngest(repo.Path); err != nil {
+		if _, err := a.ImportRepo(repo.Path, RepoInput{Name: repo.Name}, act); err != nil {
 			continue
 		}
-		r := &model.SvnRepo{Name: repo.Name, Path: repo.Path, Enabled: true, SvnEnabled: true, HTTPEnabled: true,
-			AllowRevpropChange: a.Cfg.Get().Hooks.DefaultAllowRevpropChange}
-		if err := a.DB.Create(r).Error; err != nil {
-			return imported, err
-		}
-		if err := a.InstallHookEntries(r); err != nil {
-			return imported, err
-		}
-		a.Chown(repo.Path, true)
 		imported = append(imported, repo.Name)
-		a.Audit(act, "repo", "import", repo.Name, "", true)
 	}
-	return imported, a.SyncAccess()
+	return imported, nil
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // ImportReposDetailed scans and imports repositories with detailed results.
@@ -191,33 +603,16 @@ func (a *App) ImportReposDetailed(dir string, act Actor) (*ScanResult, error) {
 			result.Failed = append(result.Failed, ScanError{Name: repo.Name, Reason: "无效的仓库名称"})
 			continue
 		}
-		// Check if already exists
-		if _, err := a.GetRepoByName(repo.Name); err == nil {
-			result.Existing = append(result.Existing, repo.Name)
+		// Already registered: result.Existing was populated by ScanRepos.
+		if containsString(result.Existing, repo.Name) {
 			continue
 		}
-		// Check if valid SVN repo
-		if _, err := a.SVN.Youngest(repo.Path); err != nil {
-			result.Failed = append(result.Failed, ScanError{Name: repo.Name, Reason: "无效的 SVN 仓库"})
+		if _, err := a.ImportRepo(repo.Path, RepoInput{Name: repo.Name}, act); err != nil {
+			result.Failed = append(result.Failed, ScanError{Name: repo.Name, Reason: err.Error()})
 			continue
 		}
-		// Create record
-		r := &model.SvnRepo{Name: repo.Name, Path: repo.Path, Enabled: true, SvnEnabled: true, HTTPEnabled: true,
-			AllowRevpropChange: a.Cfg.Get().Hooks.DefaultAllowRevpropChange}
-		if err := a.DB.Create(r).Error; err != nil {
-			result.Failed = append(result.Failed, ScanError{Name: repo.Name, Reason: "数据库错误: " + err.Error()})
-			continue
-		}
-		if err := a.InstallHookEntries(r); err != nil {
-			result.Failed = append(result.Failed, ScanError{Name: repo.Name, Reason: "钩子安装失败: " + err.Error()})
-			a.DB.Delete(r)
-			continue
-		}
-		a.Chown(repo.Path, true)
 		result.Imported = append(result.Imported, repo.Name)
-		a.Audit(act, "repo", "import", repo.Name, "", true)
 	}
-	a.SyncAccess()
 	return result, nil
 }
 
@@ -256,6 +651,8 @@ func (a *App) UpdateRepo(id uint, in RepoUpdate, act Actor) (*model.SvnRepo, err
 }
 
 // RenameRepo moves the repository directory and updates every name based reference.
+// An external repository is only re-aliased: its data stays in the original directory and
+// the directory link inside repos_dir is renamed so the checkout URL follows the new name.
 func (a *App) RenameRepo(id uint, newName string, act Actor) (*model.SvnRepo, error) {
 	if err := validName("仓库", newName); err != nil {
 		return nil, err
@@ -279,10 +676,33 @@ func (a *App) RenameRepo(id uint, newName string, act Actor) (*model.SvnRepo, er
 		return nil, err
 	}
 	defer unlock()
+	old := r.Name
+	if r.External {
+		link := a.RepoPath(old)
+		moved := false
+		if isDirLink(link) {
+			if err := os.Rename(link, newPath); err != nil {
+				return nil, fmt.Errorf("重命名仓库目录链接失败: %w", err)
+			}
+			moved = true
+		} else if err := createDirLink(r.Path, newPath); err != nil {
+			return nil, fmt.Errorf("创建仓库目录链接失败: %w", err)
+		}
+		r.Name = newName
+		if err := a.DB.Save(r).Error; err != nil {
+			if moved {
+				_ = os.Rename(newPath, link)
+			} else {
+				_ = removeDirLink(newPath)
+			}
+			return nil, err
+		}
+		a.Audit(act, "repo", "rename", old, "新名称: "+newName+"（保留原目录 "+r.Path+"）", true)
+		return r, a.SyncAccess()
+	}
 	if err := os.Rename(r.Path, newPath); err != nil {
 		return nil, fmt.Errorf("重命名仓库目录失败（可能有客户端正在访问）: %w", err)
 	}
-	old := r.Name
 	r.Name, r.Path = newName, newPath
 	if err := a.DB.Save(r).Error; err != nil {
 		_ = os.Rename(newPath, filepath.Join(filepath.Dir(newPath), old))
@@ -293,6 +713,9 @@ func (a *App) RenameRepo(id uint, newName string, act Actor) (*model.SvnRepo, er
 }
 
 // DeleteRepo removes the repository and its metadata. Backup files are kept unless deleteBackups.
+// An external repository is only unregistered: its data lives in a directory this program
+// did not create, so only the alias inside repos_dir is removed and the original directory
+// is left untouched.
 func (a *App) DeleteRepo(id uint, deleteBackups bool, act Actor) error {
 	r, err := a.GetRepo(id)
 	if err != nil {
@@ -303,7 +726,13 @@ func (a *App) DeleteRepo(id uint, deleteBackups bool, act Actor) error {
 		return err
 	}
 	defer unlock()
-	if err := os.RemoveAll(r.Path); err != nil {
+	detail := fmt.Sprintf("删除备份: %v", deleteBackups)
+	if r.External {
+		if err := removeDirLink(a.RepoPath(r.Name)); err != nil {
+			return fmt.Errorf("删除仓库目录链接失败: %w", err)
+		}
+		detail = "仅解除管理，原目录保留: " + r.Path
+	} else if err := os.RemoveAll(r.Path); err != nil {
 		return fmt.Errorf("删除仓库目录失败: %w", err)
 	}
 	err = a.DB.Transaction(func(tx *gorm.DB) error {
@@ -329,6 +758,6 @@ func (a *App) DeleteRepo(id uint, deleteBackups bool, act Actor) error {
 		return err
 	}
 	a.Unschedule(r.ID)
-	a.Audit(act, "repo", "delete", r.Name, fmt.Sprintf("删除备份: %v", deleteBackups), true)
+	a.Audit(act, "repo", "delete", r.Name, detail, true)
 	return a.SyncAccess()
 }

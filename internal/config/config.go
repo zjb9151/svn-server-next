@@ -3,9 +3,11 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 
 	"gopkg.in/yaml.v3"
@@ -42,10 +44,14 @@ type AlertConfig struct {
 type ServerConfig struct {
 	Listen                string `yaml:"listen" json:"listen"`
 	SessionTimeoutMinutes int    `yaml:"session_timeout_minutes" json:"session_timeout_minutes"`
+	// Autostart keeps the Web management service registered to start at boot/logon.
+	Autostart bool `yaml:"autostart" json:"autostart"`
 	// InitAdminPassword is only used when no admin exists yet. Empty means a random one is generated and logged.
 	InitAdminPassword string `yaml:"init_admin_password" json:"-"`
-	// PublicHost is used to build checkout URLs shown in the UI, e.g. svn.example.com.
-	PublicHost string `yaml:"public_host" json:"public_host"`
+	// PublicHost is deprecated: apache.server_name is now the single "site domain" setting
+	// used for Apache ServerName, checkout URLs and the SVN realm. Kept only so old
+	// config.yaml files migrate on load; it is never written back.
+	PublicHost string `yaml:"public_host,omitempty" json:"-"`
 }
 
 type LogConfig struct {
@@ -74,7 +80,9 @@ type DatabaseConfig struct {
 type SVNConfig struct {
 	// BinDir containing svnadmin/svnlook/svn/svnserve. Empty means use PATH.
 	BinDir string `yaml:"bin_dir" json:"bin_dir"`
-	Realm  string `yaml:"realm" json:"realm"`
+	// Realm is derived from apache.server_name (see applyDefaults) and is no longer a
+	// separate setting; kept in the file for readers that inspect svn.realm.
+	Realm string `yaml:"realm" json:"realm"`
 }
 
 type SvnserveConfig struct {
@@ -155,23 +163,31 @@ func Default() *Config {
 	if runtime.GOOS == "linux" {
 		c.Apache.Binary = "/usr/sbin/apache2"
 		c.Apache.ServerRoot = "/etc/apache2"
-		c.Apache.Modules = DebianModules("/usr/lib/apache2/modules")
+		// Only list modules that physically exist: the settings page reports what was
+		// actually detected, and ResolveApache re-discovers them after an install.
+		c.Apache.Modules = ModulesFromDir("/usr/lib/apache2/modules", ApacheModuleNames())
 	} else {
 		c.Apache.Binary = "httpd"
 	}
 	return c
 }
 
-// DebianModules returns the module list required by the generated Apache config.
-func DebianModules(dir string) []ApacheModule {
-	names := []string{"mpm_event", "authn_core", "authn_file", "authz_core", "authz_user", "auth_basic",
-		"authn_socache", "alias", "mime", "log_config", "unixd", "setenvif", "socache_shmcb", "ssl", "rewrite",
-		"dav", "dav_svn", "authz_svn"}
-	out := make([]ApacheModule, 0, len(names))
-	for _, n := range names {
-		out = append(out, ApacheModule{Name: n + "_module", File: filepath.ToSlash(filepath.Join(dir, "mod_"+n+".so"))})
+// RealmForHost derives the SVN authentication realm from the site domain.
+// A configured domain is used verbatim; the placeholder "localhost" keeps the
+// historical default so existing clients keep their cached credentials.
+func RealmForHost(host string) string {
+	h := strings.TrimSpace(host)
+	if h == "" || strings.EqualFold(h, "localhost") {
+		return "svn-server-next"
 	}
-	return out
+	if hostPart, _, err := net.SplitHostPort(h); err == nil {
+		h = hostPart
+	}
+	h = strings.Trim(h, "[]")
+	if h == "" {
+		return "svn-server-next"
+	}
+	return h
 }
 
 func (c *Config) applyDefaults(baseDir string) {
@@ -215,9 +231,20 @@ func (c *Config) applyDefaults(baseDir string) {
 	if c.Database.Driver == "sqlite" {
 		def(&c.Database.DSN, "svn-server-next.db")
 	}
-	if c.SVN.Realm == "" {
-		c.SVN.Realm = d.SVN.Realm
+	// The site domain (apache.server_name) is the single "access address" setting:
+	// it drives Apache ServerName, checkout URLs and the SVN authentication realm.
+	// Migrate the old server.public_host value into it, then drop the duplicate.
+	if h := strings.TrimSpace(c.Server.PublicHost); h != "" {
+		if s := strings.TrimSpace(c.Apache.ServerName); s == "" || strings.EqualFold(s, "localhost") {
+			c.Apache.ServerName = h
+		}
+		c.Server.PublicHost = ""
 	}
+	c.Apache.ServerName = strings.TrimSpace(c.Apache.ServerName)
+	if c.Apache.ServerName == "" {
+		c.Apache.ServerName = "localhost"
+	}
+	c.SVN.Realm = RealmForHost(c.Apache.ServerName)
 	if c.Svnserve.Port <= 0 {
 		c.Svnserve.Port = 3690
 	}

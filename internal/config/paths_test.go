@@ -39,6 +39,48 @@ func TestNormalizeSVNBinDir(t *testing.T) {
 	}
 }
 
+func TestHasSVNBin(t *testing.T) {
+	dir := t.TempDir()
+	if HasSVNBin(dir) {
+		t.Fatal("empty directory reported as holding svnadmin")
+	}
+	writeFile(t, filepath.Join(dir, exe("svnadmin")))
+	if !HasSVNBin(dir) {
+		t.Fatal("svnadmin was not detected")
+	}
+	if HasSVNBin("") {
+		t.Fatal("blank directory must not hold svnadmin")
+	}
+}
+
+func TestFallbackSVNBinDirKeepsValidPath(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, exe("svnadmin")))
+	if got := FallbackSVNBinDir(dir); got != filepath.Clean(dir) {
+		t.Fatalf("FallbackSVNBinDir = %q want %q", got, dir)
+	}
+	if got := FallbackSVNBinDir("  "); got != "" {
+		t.Fatalf("empty configuration must stay empty, got %q", got)
+	}
+}
+
+func TestApacheRootFor(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin", exe("httpd"))
+	writeFile(t, bin)
+	if got := ApacheRootFor(bin); got != root {
+		t.Fatalf("ApacheRootFor(bin/httpd) = %q want %q", got, root)
+	}
+	libexec := filepath.Join(root, "libexec", exe("apache2"))
+	writeFile(t, libexec)
+	if got := ApacheRootFor(libexec); got != root {
+		t.Fatalf("ApacheRootFor(libexec/apache2) = %q want %q", got, root)
+	}
+	if got := ApacheRootFor("httpd"); got != "" {
+		t.Fatalf("bare command name must not resolve a root, got %q", got)
+	}
+}
+
 func TestResolveApacheFromRoot(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "bin", exe("httpd")))
@@ -89,5 +131,38 @@ func TestDiscoverLocalRuntime(t *testing.T) {
 	// The probe executables are not runnable, so nothing should be adopted.
 	if gotSvn != "" || gotApache != "" {
 		t.Fatalf("adopted unrunnable runtime: svn=%q apache=%q", gotSvn, gotApache)
+	}
+}
+
+func TestApacheMissingModulesReportsAbsentFiles(t *testing.T) {
+	missing := ApacheMissingModules(nil)
+	if len(missing) == 0 {
+		t.Fatal("no modules missing for an empty module list")
+	}
+	has := func(names []string, want string) bool {
+		for _, n := range names {
+			if n == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{"mod_log_config.so", "mod_dav_svn.so"} {
+		if !has(missing, want) {
+			t.Errorf("missing modules %v does not include %s", missing, want)
+		}
+	}
+}
+
+func TestApacheMissingModulesAcceptsExistingFiles(t *testing.T) {
+	root := t.TempDir()
+	mods := make([]ApacheModule, 0, len(ApacheModuleNames()))
+	for _, n := range ApacheModuleNames() {
+		f := filepath.Join(root, "mod_"+n+".so")
+		writeFile(t, f)
+		mods = append(mods, ApacheModule{Name: n + "_module", File: f})
+	}
+	if missing := ApacheMissingModules(mods, filepath.Join(root, "not-an-elf")); len(missing) != 0 {
+		t.Fatalf("unexpected missing modules %v", missing)
 	}
 }
