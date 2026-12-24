@@ -32,6 +32,15 @@ func (a *App) RepoPath(name string) string {
 	return filepath.Join(a.Cfg.Get().Storage.ReposDir, name)
 }
 
+// ServeRoot is the internal directory exposed to svnserve (-r) and Apache (SVNParentPath).
+// Every registered repository has a directory link named after it inside ServeRoot, so
+// repositories can live anywhere on disk without creating links inside the user-visible
+// storage repos_dir (where a link looks like a duplicate directory and may be deleted by
+// mistake in a file manager).
+func (a *App) ServeRoot() string {
+	return filepath.Join(a.Cfg.Get().Storage.DataDir, "runtime", "serve-root")
+}
+
 func (a *App) GetRepo(id uint) (*model.SvnRepo, error) {
 	var r model.SvnRepo
 	if err := a.DB.First(&r, id).Error; err != nil {
@@ -62,8 +71,8 @@ type RepoInput struct {
 	// Path registers an existing on-disk repository instead of creating a new one.
 	Path string `json:"path,omitempty"`
 	// KeepInPlace registers the repository in its current directory instead of moving a
-	// copy into repos_dir. svnserve and Apache still reach it because a directory link is
-	// created at <repos_dir>/<name> pointing at the original location.
+	// copy into repos_dir. The repository stays where it is and is exposed through the
+	// internal serve root just like every other repository.
 	KeepInPlace bool `json:"keep_in_place,omitempty"`
 }
 
@@ -110,6 +119,11 @@ func (a *App) CreateRepo(in RepoInput, act Actor) (*model.SvnRepo, error) {
 	if err := a.InstallHookEntries(r); err != nil {
 		return nil, err
 	}
+	if err := a.syncServeLink(r.Name, r.Path); err != nil {
+		_ = a.DB.Delete(r)
+		_ = os.RemoveAll(path)
+		return nil, err
+	}
 	a.Chown(path, true)
 	a.Audit(act, "repo", "create", in.Name, in.Description, true)
 	return r, a.SyncAccess()
@@ -143,11 +157,11 @@ func (a *App) validRepoDir(dir string) error {
 	return nil
 }
 
-// ImportRepo registers an existing native repository found on disk. svnserve and Apache
-// expose repositories from <repos_dir>/<name>, so a repository located elsewhere (or
-// renamed on import) is either copied/moved into that location or, when in.KeepInPlace is
-// set, left where it is and reached through a directory link. An empty placeholder left by
-// an earlier failed import (revision 0) is replaced by the real repository.
+// ImportRepo registers an existing native repository found on disk. Repositories are
+// served through the internal serve root (see ServeRoot), so a repository located elsewhere
+// (or renamed on import) is either copied/moved into <repos_dir>/<name> or, when
+// in.KeepInPlace is set, left where it is and simply registered. An empty placeholder left
+// by an earlier failed import (revision 0) is replaced by the real repository.
 func (a *App) ImportRepo(srcPath string, in RepoInput, act Actor) (*model.SvnRepo, error) {
 	if err := validName("仓库", in.Name); err != nil {
 		return nil, err
@@ -272,6 +286,18 @@ func (a *App) ImportRepo(srcPath string, in RepoInput, act Actor) (*model.SvnRep
 		restore()
 		return nil, err
 	}
+	if err := a.syncServeLink(r.Name, r.Path); err != nil {
+		if replacing {
+			r.Path = prevPath
+			a.DB.Save(r)
+		} else {
+			a.DB.Delete(r)
+		}
+		restoreSource()
+		restore()
+		return nil, err
+	}
+	_ = a.removeLegacyRepoLink(r.Name, "")
 	for _, b := range backups {
 		_ = os.RemoveAll(b.backup)
 	}
@@ -285,24 +311,11 @@ func (a *App) ImportRepo(srcPath string, in RepoInput, act Actor) (*model.SvnRep
 }
 
 // importRepoInPlace registers a repository that stays in its original directory. The
-// service configuration only exposes <repos_dir> to svnserve (and mod_dav_svn), so a
-// directory link at <repos_dir>/<name> keeps the repository reachable under its URL
-// without copying (or moving) the data.
+// repository is exposed to svnserve/Apache through a directory link in the internal
+// serve root (see ServeRoot); repos_dir stays free of links that look like duplicate
+// copies of the same repository.
 func (a *App) importRepoInPlace(srcAbs string, in RepoInput, act Actor) (*model.SvnRepo, error) {
 	dest := a.RepoPath(in.Name)
-
-	var displaced []struct{ orig, backup string } // empty placeholders moved aside
-	restore := func() {
-		for i := len(displaced) - 1; i >= 0; i-- {
-			_ = os.Rename(displaced[i].backup, displaced[i].orig)
-		}
-	}
-	discard := func() {
-		for _, d := range displaced {
-			_ = removeDirLink(d.backup)
-			_ = os.RemoveAll(d.backup)
-		}
-	}
 
 	r, regErr := a.GetRepoByName(in.Name)
 	replacing := false
@@ -319,38 +332,20 @@ func (a *App) importRepoInPlace(srcAbs string, in RepoInput, act Actor) (*model.
 		prevExternal = r.External
 	}
 
-	linked := false
+	// Never overwrite an unrelated real directory that happens to have the same name
+	// inside repos_dir. A legacy directory link (created by an older version) pointing
+	// at this very repository is harmless and is removed once the serve root link exists.
+	// An empty placeholder left by an earlier failed import is cleaned up after success.
+	placeholder := ""
 	if !sameDir(srcAbs, dest) {
-		if _, err := os.Stat(dest); err == nil {
-			// The alias location must be free. A link that already points at this very
-			// repository (found through a repos_dir scan) is kept as-is; an empty
-			// placeholder from a failed import is moved aside; anything else is refused.
-			if isDirLink(dest) && sameDir(linkTarget(dest), srcAbs) {
-				// already aliased
-			} else if !a.isEmptyRepo(dest) {
+		if _, err := os.Lstat(dest); err == nil {
+			legacyLink := isDirLink(dest) && sameDir(linkTarget(dest), srcAbs)
+			if !legacyLink && !a.isEmptyRepo(dest) {
 				return nil, errors.New("目标位置已存在同名目录: " + dest)
-			} else {
-				bak := dest + ".empty-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-				if err := os.Rename(dest, bak); err != nil {
-					return nil, fmt.Errorf("无法替换空仓库目录: %w", err)
-				}
-				displaced = append(displaced, struct{ orig, backup string }{dest, bak})
-				if err := createDirLink(srcAbs, dest); err != nil {
-					restore()
-					return nil, fmt.Errorf("创建仓库目录链接失败: %w", err)
-				}
-				linked = true
 			}
-		} else {
-			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-				restore()
-				return nil, err
+			if !legacyLink {
+				placeholder = dest
 			}
-			if err := createDirLink(srcAbs, dest); err != nil {
-				restore()
-				return nil, fmt.Errorf("创建仓库目录链接失败: %w", err)
-			}
-			linked = true
 		}
 	}
 
@@ -372,13 +367,11 @@ func (a *App) importRepoInPlace(srcAbs string, in RepoInput, act Actor) (*model.
 			r.Path = prevPath
 			r.External = prevExternal
 			a.DB.Save(r)
+			_ = a.syncServeLink(r.Name, prevPath)
 		} else {
 			a.DB.Delete(r)
+			_ = a.removeServeLink(r.Name)
 		}
-		if linked {
-			_ = removeDirLink(dest)
-		}
-		restore()
 		return nil, err
 	}
 	if err := a.DB.Save(r).Error; err != nil {
@@ -387,9 +380,15 @@ func (a *App) importRepoInPlace(srcAbs string, in RepoInput, act Actor) (*model.
 	if err := a.InstallHookEntries(r); err != nil {
 		return fail(err)
 	}
-	discard()
+	if err := a.syncServeLink(r.Name, r.Path); err != nil {
+		return fail(err)
+	}
+	_ = a.removeLegacyRepoLink(r.Name, srcAbs)
+	if placeholder != "" && !sameDir(placeholder, r.Path) && a.isEmptyRepo(placeholder) {
+		_ = os.RemoveAll(placeholder)
+	}
 	a.Chown(srcAbs, true)
-	detail := srcAbs + "（保留原目录，已创建目录链接 " + dest + "）"
+	detail := srcAbs + "（保留原目录）"
 	if replacing {
 		detail = "替换空仓库: " + detail
 	}
@@ -397,27 +396,93 @@ func (a *App) importRepoInPlace(srcAbs string, in RepoInput, act Actor) (*model.
 	return r, a.SyncAccess()
 }
 
-// SyncExternalLinks ensures every kept-in-place repository has a directory link at
-// <repos_dir>/<name>. It is called after storage settings change so changed repos_dir
-// locations keep exposing external repositories.
-func (a *App) SyncExternalLinks() error {
-	var repos []model.SvnRepo
-	if err := a.DB.Where("external = ?", true).Find(&repos).Error; err != nil {
+// serveLinkPath returns the directory link that exposes repository name to svnserve/Apache.
+func (a *App) serveLinkPath(name string) string {
+	return filepath.Join(a.ServeRoot(), name)
+}
+
+// syncServeLink ensures <serve_root>/<name> is a directory link pointing at target.
+func (a *App) syncServeLink(name, target string) error {
+	link := a.serveLinkPath(name)
+	if isDirLink(link) && sameDir(linkTarget(link), target) {
+		return nil
+	}
+	if err := os.MkdirAll(a.ServeRoot(), 0o755); err != nil {
 		return err
 	}
+	// A stale link at this name (for example after the repository directory moved) is
+	// replaced; an unrelated entry is never overwritten.
+	if isDirLink(link) {
+		_ = removeDirLink(link)
+	} else if _, err := os.Stat(link); err == nil {
+		return fmt.Errorf("内部服务目录已存在同名条目，无法创建仓库链接: %s", link)
+	}
+	if err := createDirLink(target, link); err != nil {
+		return fmt.Errorf("创建仓库服务链接失败 (%s): %w", name, err)
+	}
+	return nil
+}
+
+// removeServeLink removes the serve-root link of a repository without touching its data.
+func (a *App) removeServeLink(name string) error {
+	return removeDirLink(a.serveLinkPath(name))
+}
+
+// removeLegacyRepoLink removes a directory link inside repos_dir left by older versions,
+// which exposed kept-in-place repositories through <repos_dir>/<name>. Only a link that
+// points at target is removed; real directories and unrelated entries are never touched.
+func (a *App) removeLegacyRepoLink(name, target string) error {
+	if sameDir(a.RepoPath(name), a.serveLinkPath(name)) {
+		return nil
+	}
+	link := a.RepoPath(name)
+	if !isDirLink(link) {
+		return nil
+	}
+	if target != "" && !sameDir(linkTarget(link), target) {
+		return nil
+	}
+	return removeDirLink(link)
+}
+
+// SyncServeLinks keeps the internal serve root in sync with the registered repositories:
+// every repository gets a directory link <serve_root>/<name> pointing at its real path so
+// svnserve (-r) and Apache (SVNParentPath) reach all repositories, including those kept in
+// place, while repos_dir itself holds no links to external directories.
+func (a *App) SyncServeLinks() error {
+	var repos []model.SvnRepo
+	if err := a.DB.Order("name").Find(&repos).Error; err != nil {
+		return err
+	}
+	if err := os.MkdirAll(a.ServeRoot(), 0o755); err != nil {
+		return err
+	}
+	want := map[string]bool{}
 	for _, r := range repos {
-		dest := a.RepoPath(r.Name)
-		if sameDir(dest, r.Path) || (isDirLink(dest) && sameDir(linkTarget(dest), r.Path)) {
+		want[r.Name] = true
+		// A missing repository directory is reported elsewhere; never create a link to a
+		// nonexistent target (junction creation fails on Windows).
+		if st, err := os.Stat(r.Path); err != nil || !st.IsDir() {
 			continue
 		}
-		if _, err := os.Stat(dest); err == nil {
-			continue // never overwrite an unrelated entry
-		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		if err := a.syncServeLink(r.Name, r.Path); err != nil {
 			return err
 		}
-		if err := createDirLink(r.Path, dest); err != nil {
-			return fmt.Errorf("创建仓库目录链接失败 (%s): %w", r.Name, err)
+		if err := a.removeLegacyRepoLink(r.Name, r.Path); err != nil {
+			return err
+		}
+	}
+	ents, err := os.ReadDir(a.ServeRoot())
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if want[e.Name()] {
+			continue
+		}
+		p := filepath.Join(a.ServeRoot(), e.Name())
+		if isDirLink(p) {
+			_ = removeDirLink(p)
 		}
 	}
 	return nil
@@ -503,8 +568,8 @@ func (a *App) ScanRepos(dir string, act Actor) (*ScanResult, error) {
 	for _, e := range ents {
 		name := e.Name()
 		path := filepath.Join(dir, name)
-		// Directory links (a kept-in-place repository's alias in repos_dir) are not
-		// reported as directories by ReadDir on every platform, so check the link too.
+		// 目录链接（旧版本遗留在 repos_dir 中、指向外部真实仓库的别名）在部分平台不会
+		// 被 ReadDir 识别为目录，需要额外判断；新版本已不再在 repos_dir 中创建链接。
 		if !e.IsDir() && !isDirLink(path) {
 			continue
 		}
@@ -651,8 +716,9 @@ func (a *App) UpdateRepo(id uint, in RepoUpdate, act Actor) (*model.SvnRepo, err
 }
 
 // RenameRepo moves the repository directory and updates every name based reference.
-// An external repository is only re-aliased: its data stays in the original directory and
-// the directory link inside repos_dir is renamed so the checkout URL follows the new name.
+// An external repository is only unregistered under its old name and re-registered under
+// the new one: its data stays in the original directory, and the serve-root link (plus
+// any legacy repos_dir link) is updated so the checkout URL follows the new name.
 func (a *App) RenameRepo(id uint, newName string, act Actor) (*model.SvnRepo, error) {
 	if err := validName("仓库", newName); err != nil {
 		return nil, err
@@ -667,10 +733,6 @@ func (a *App) RenameRepo(id uint, newName string, act Actor) (*model.SvnRepo, er
 	if _, err := a.GetRepoByName(newName); err == nil {
 		return nil, errors.New("仓库名称已存在")
 	}
-	newPath := a.RepoPath(newName)
-	if _, err := os.Stat(newPath); err == nil {
-		return nil, errors.New("目标目录已存在")
-	}
 	unlock, err := a.lockBackup(r.ID)
 	if err != nil {
 		return nil, err
@@ -678,27 +740,24 @@ func (a *App) RenameRepo(id uint, newName string, act Actor) (*model.SvnRepo, er
 	defer unlock()
 	old := r.Name
 	if r.External {
-		link := a.RepoPath(old)
-		moved := false
-		if isDirLink(link) {
-			if err := os.Rename(link, newPath); err != nil {
-				return nil, fmt.Errorf("重命名仓库目录链接失败: %w", err)
-			}
-			moved = true
-		} else if err := createDirLink(r.Path, newPath); err != nil {
-			return nil, fmt.Errorf("创建仓库目录链接失败: %w", err)
-		}
 		r.Name = newName
 		if err := a.DB.Save(r).Error; err != nil {
-			if moved {
-				_ = os.Rename(newPath, link)
-			} else {
-				_ = removeDirLink(newPath)
-			}
 			return nil, err
 		}
+		_ = a.removeServeLink(old)
+		if err := a.syncServeLink(newName, r.Path); err != nil {
+			r.Name = old
+			_ = a.DB.Save(r)
+			_ = a.syncServeLink(old, r.Path)
+			return nil, err
+		}
+		_ = a.removeLegacyRepoLink(old, r.Path)
 		a.Audit(act, "repo", "rename", old, "新名称: "+newName+"（保留原目录 "+r.Path+"）", true)
 		return r, a.SyncAccess()
+	}
+	newPath := a.RepoPath(newName)
+	if _, err := os.Stat(newPath); err == nil {
+		return nil, errors.New("目标目录已存在")
 	}
 	if err := os.Rename(r.Path, newPath); err != nil {
 		return nil, fmt.Errorf("重命名仓库目录失败（可能有客户端正在访问）: %w", err)
@@ -708,15 +767,58 @@ func (a *App) RenameRepo(id uint, newName string, act Actor) (*model.SvnRepo, er
 		_ = os.Rename(newPath, filepath.Join(filepath.Dir(newPath), old))
 		return nil, err
 	}
+	_ = a.removeServeLink(old)
+	if err := a.syncServeLink(newName, newPath); err != nil {
+		a.Audit(act, "repo", "rename", old, "新名称: "+newName+"（服务链接同步失败）", false)
+		return r, err
+	}
 	a.Audit(act, "repo", "rename", old, "新名称: "+newName, true)
 	return r, a.SyncAccess()
 }
 
-// DeleteRepo removes the repository and its metadata. Backup files are kept unless deleteBackups.
-// An external repository is only unregistered: its data lives in a directory this program
-// did not create, so only the alias inside repos_dir is removed and the original directory
-// is left untouched.
-func (a *App) DeleteRepo(id uint, deleteBackups bool, act Actor) error {
+// DeleteRepo removes a repository from management. When permanent is true the repository
+// directory on disk is also deleted; when false only the registration, permissions, hooks,
+// backup tasks and serve-root link are removed and the repository data stays on disk.
+// Backup files are kept unless deleteBackups.
+func (a *App) checkSafeRepoRemoval(p string) error {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return errors.New("仓库存储路径为空，拒绝删除")
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return fmt.Errorf("仓库存储路径无效: %w", err)
+	}
+	cfg := a.Cfg.Get()
+	// Refuse the filesystem root, and any directory that is the application's own data
+	// root (or an ancestor of it), the storage directory itself, the serve root or a
+	// backup/certificate/secret directory: removing those would wipe far more than one
+	// repository.
+	if sameDir(abs, filepath.Dir(abs)) {
+		return fmt.Errorf("拒绝删除根目录 %s", abs)
+	}
+	for _, protected := range []string{cfg.Storage.DataDir, cfg.Storage.ReposDir, a.ServeRoot(), cfg.Storage.BackupDir, cfg.Storage.CertDir, cfg.Storage.SecretDir} {
+		if strings.TrimSpace(protected) == "" {
+			continue
+		}
+		prot := filepath.Clean(protected)
+		if sameDir(abs, prot) || pathWithin(prot, abs) {
+			return fmt.Errorf("拒绝删除受保护目录 %s", abs)
+		}
+	}
+	return nil
+}
+
+// pathWithin reports whether p is inside dir (or equal to it).
+func pathWithin(p, dir string) bool {
+	rel, err := filepath.Rel(dir, p)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func (a *App) DeleteRepo(id uint, permanent bool, deleteBackups bool, act Actor) error {
 	r, err := a.GetRepo(id)
 	if err != nil {
 		return err
@@ -726,14 +828,21 @@ func (a *App) DeleteRepo(id uint, deleteBackups bool, act Actor) error {
 		return err
 	}
 	defer unlock()
-	detail := fmt.Sprintf("删除备份: %v", deleteBackups)
-	if r.External {
-		if err := removeDirLink(a.RepoPath(r.Name)); err != nil {
-			return fmt.Errorf("删除仓库目录链接失败: %w", err)
+	if permanent {
+		if err := a.checkSafeRepoRemoval(r.Path); err != nil {
+			return err
 		}
-		detail = "仅解除管理，原目录保留: " + r.Path
-	} else if err := os.RemoveAll(r.Path); err != nil {
-		return fmt.Errorf("删除仓库目录失败: %w", err)
+		if err := os.RemoveAll(r.Path); err != nil {
+			return fmt.Errorf("删除仓库目录失败: %w", err)
+		}
+	}
+	if err := a.removeServeLink(r.Name); err != nil {
+		return fmt.Errorf("删除仓库服务链接失败: %w", err)
+	}
+	_ = a.removeLegacyRepoLink(r.Name, r.Path)
+	detail := fmt.Sprintf("永久删除: %v, 删除备份: %v", permanent, deleteBackups)
+	if !permanent {
+		detail = "仅解除管理，仓库目录保留: " + r.Path + fmt.Sprintf(", 删除备份: %v", deleteBackups)
 	}
 	err = a.DB.Transaction(func(tx *gorm.DB) error {
 		var hookIDs []uint

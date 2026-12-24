@@ -21,11 +21,12 @@ var startedAt = time.Now()
 
 func (s *Server) dashboard(c *gin.Context) {
 	db := s.app.DB
-	var repos, accounts, groups, alerts, backups7, hookFail7 int64
+	var repos, accounts, groups, alerts, unread, backups7, hookFail7 int64
 	db.Model(&model.SvnRepo{}).Count(&repos)
 	db.Model(&model.SvnAccount{}).Count(&accounts)
 	db.Model(&model.SvnGroup{}).Count(&groups)
 	db.Model(&model.SysAlert{}).Where("resolved = ?", false).Count(&alerts)
+	db.Model(&model.SysAlert{}).Where("is_read = ?", false).Count(&unread)
 	week := time.Now().AddDate(0, 0, -7)
 	db.Model(&model.SvnBackupRecord{}).Where("started_at > ? AND status = ?", week, model.BackupSuccess).Count(&backups7)
 	db.Model(&model.SvnHookRunLog{}).Where("created_at > ? AND exit_code <> 0 AND dry_run = ?", week, false).Count(&hookFail7)
@@ -41,7 +42,7 @@ func (s *Server) dashboard(c *gin.Context) {
 	traffic := s.getTrafficStats()
 
 	ok(c, gin.H{
-		"repos": repos, "accounts": accounts, "groups": groups, "alerts": alerts,
+		"repos": repos, "accounts": accounts, "groups": groups, "alerts": alerts, "unread_alerts": unread,
 		"backups_7d": backups7, "hook_failures_7d": hookFail7,
 		"repo_size_total": s.totalReposSize(),
 		"certs_attention": expiring, "recent_alerts": recentAlerts, "recent_audit": recentAudit,
@@ -90,32 +91,6 @@ func (s *Server) auditLogs(c *gin.Context) {
 	var list []model.SysAuditLog
 	q.Order("id desc").Offset((page - 1) * size).Limit(size).Find(&list)
 	ok(c, gin.H{"total": total, "list": list})
-}
-
-func (s *Server) listAlerts(c *gin.Context) {
-	q := s.app.DB.Model(&model.SysAlert{})
-	if c.Query("all") != "true" {
-		q = q.Where("resolved = ?", false)
-	}
-	var list []model.SysAlert
-	q.Order("id desc").Limit(200).Find(&list)
-	ok(c, list)
-}
-
-func (s *Server) resolveAlerts(c *gin.Context) {
-	var in struct {
-		IDs []uint `json:"ids"`
-	}
-	if !bind(c, &in) {
-		return
-	}
-	q := s.app.DB.Model(&model.SysAlert{}).Where("resolved = ?", false)
-	if len(in.IDs) > 0 {
-		q = q.Where("id IN ?", in.IDs)
-	}
-	q.Update("resolved", true)
-	s.app.Audit(actor(c), "system", "resolve-alerts", "", "", true)
-	ok(c, nil)
 }
 
 func (s *Server) getSettings(c *gin.Context) {
@@ -174,7 +149,7 @@ func (s *Server) saveSettings(c *gin.Context) {
 	logx.SetLevel(next.Log.Level)
 	s.app.RefreshSVN()
 	s.app.Components.InvalidateLocal()
-	_ = s.app.SyncExternalLinks()
+	_ = s.app.SyncServeLinks()
 	s.app.Audit(actor(c), "system", "settings", "config", "", true)
 	if err := s.svc.Apply(); err != nil {
 		// keep the saved settings but surface the service error so the admin can fix or revert

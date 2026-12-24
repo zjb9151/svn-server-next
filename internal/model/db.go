@@ -48,6 +48,10 @@ func Open(c config.DatabaseConfig, migrate bool) (*gorm.DB, error) {
 		if err := db.AutoMigrate(All()...); err != nil {
 			return nil, fmt.Errorf("数据库迁移失败: %w", err)
 		}
+		// Older resolved alerts predate read/handling timestamps; treat them as read and backfill times.
+		db.Model(&SysAlert{}).Where("resolved = ? AND resolved_at IS NULL", true).UpdateColumn("resolved_at", gorm.Expr("created_at"))
+		db.Model(&SysAlert{}).Where("resolved = ? AND read_at IS NULL", true).UpdateColumn("read_at", gorm.Expr("created_at"))
+		db.Model(&SysAlert{}).Where("resolved = ? AND (is_read = ? OR is_read IS NULL)", true, false).Update("is_read", true)
 	}
 	return db, nil
 }

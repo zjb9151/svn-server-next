@@ -251,6 +251,7 @@ func (s *Server) deleteRepo(c *gin.Context) {
 	}
 	var in struct {
 		Confirm       string `json:"confirm"`
+		Permanent     bool   `json:"permanent"`
 		DeleteBackups bool   `json:"delete_backups"`
 	}
 	if !bind(c, &in) {
@@ -265,7 +266,7 @@ func (s *Server) deleteRepo(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "请输入仓库名称确认删除")
 		return
 	}
-	if err := s.app.DeleteRepo(id, in.DeleteBackups, actor(c)); err != nil {
+	if err := s.app.DeleteRepo(id, in.Permanent, in.DeleteBackups, actor(c)); err != nil {
 		failErr(c, err)
 		return
 	}

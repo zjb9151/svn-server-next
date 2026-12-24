@@ -77,13 +77,23 @@
 
       <div class="grid-2">
         <div class="panel">
-          <div class="panel-title">未处理告警</div>
+          <div class="alert-panel-head">
+            <div class="panel-title">未处理告警</div>
+            <el-button link type="primary" size="small" @click="openAlerts()">
+              查看全部 <span v-if="data.alerts" class="alert-count">{{ data.alerts }}</span>
+            </el-button>
+          </div>
           <div v-if="!data.recent_alerts.length && !data.certs_attention.length" class="empty-box" style="margin-top: 12px">暂无告警</div>
           <template v-else>
-            <div v-for="a in data.recent_alerts" :key="a.id" class="alert-item">
+            <div v-for="a in data.recent_alerts" :key="a.id" class="alert-item clickable" @click="openAlerts(a.id)">
+              <span v-if="!a.read" class="unread-dot" title="未读" />
               <span class="chip" :class="a.level === 'error' ? 'danger' : ''">{{ a.source }}</span>
-              <span style="margin: 0 8px; flex: 1">{{ a.message }}</span>
+              <span class="alert-msg" :title="a.message">{{ a.message }}</span>
               <span class="muted">{{ fmtTime(a.created_at) }}</span>
+              <div v-if="isAdmin" class="alert-item-actions">
+                <el-button v-if="!a.read" link type="primary" size="small" @click.stop="markAlertRead(a)">已读</el-button>
+                <el-button v-if="!a.resolved" link type="success" size="small" @click.stop="resolveAlert(a)">已处理</el-button>
+              </div>
             </div>
             <div v-for="c in data.certs_attention" :key="c.id" class="alert-item">
               <span class="chip danger">证书</span>
@@ -109,16 +119,39 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Folder, User, UserFilled, DocumentCopy, Warning, CircleCloseFilled, ArrowUp, ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import http, { fmtSize, fmtTime } from '../api'
+import { isAdmin, ui } from '../store'
 
 const router = useRouter()
 const data = ref(null)
 const certStatus = { expiring: '即将过期', expired: '已过期', error: '签发失败' }
 const loading = ref({})
+
+// Reload when alerts are read/resolved from the alert center.
+watch(
+  () => ui.alertVersion,
+  () => load(),
+)
+
+function openAlerts(id) {
+  router.push({ path: '/', query: id ? { alerts: '1', alertId: String(id) } : { alerts: '1' } }).catch(() => {})
+}
+
+async function markAlertRead(a) {
+  await http.post(`/alerts/${a.id}/read`, {})
+  ElMessage.success('已标记为已读')
+  load()
+}
+
+async function resolveAlert(a) {
+  await http.post(`/alerts/${a.id}/resolve`, {})
+  ElMessage.success('已标记为已处理')
+  load()
+}
 
 // component update state keyed by service name (svnserve -> svn, apache -> apache)
 const compByService = { svnserve: 'svn', apache: 'apache' }
@@ -235,8 +268,58 @@ onBeforeUnmount(() => clearInterval(timer))
   border-bottom: 1px solid var(--line);
   font-size: 12px;
 }
+.alert-item.clickable {
+  cursor: pointer;
+  margin: 0 -8px;
+  padding: 10px 8px;
+  border-radius: 6px;
+}
+.alert-item.clickable:hover {
+  background: #f4faff;
+}
 .alert-item:last-child {
   border-bottom: none;
+}
+.alert-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.alert-count {
+  display: inline-block;
+  min-width: 16px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 8px;
+  background: #fff0f0;
+  color: #d03838;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+.unread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e5484d;
+  flex-shrink: 0;
+}
+.alert-msg {
+  flex: 1;
+  min-width: 0;
+  margin: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.alert-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.alert-item-actions .el-button + .el-button {
+  margin-left: 4px;
 }
 .audit-item {
   display: flex;

@@ -86,13 +86,22 @@ func TestImportKeepInPlaceLeavesOriginalDirectory(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(external, "format")); err != nil {
 		t.Fatalf("original repository was moved: %v", err)
 	}
-	alias := filepath.Join(reposDir, "legacy")
-	if !isDirLink(alias) {
-		t.Fatalf("alias %q is not a directory link", alias)
+	// repos_dir must not contain a directory link to the external repository: a link there
+	// looks like a duplicate copy and invites accidental deletion from a file manager.
+	if _, err := os.Lstat(filepath.Join(reposDir, "legacy")); !os.IsNotExist(err) {
+		t.Fatalf("repos_dir contains an entry for the kept-in-place repository: %v", err)
 	}
-	// The alias exposes the same repository (rev 1 from Mkdirs).
-	if rev, err := app.SVN.Youngest(alias); err != nil || rev != 1 {
-		t.Fatalf("Youngest(alias) = %d, %v; want 1", rev, err)
+	// The internal serve root carries the link that exposes the repository to svnserve/Apache.
+	serveLink := filepath.Join(app.ServeRoot(), "legacy")
+	if !isDirLink(serveLink) {
+		t.Fatalf("serve link %q is not a directory link", serveLink)
+	}
+	if !sameDir(linkTarget(serveLink), external) {
+		t.Fatalf("serve link target = %q, want %q", linkTarget(serveLink), external)
+	}
+	// The serve link resolves to the same repository (rev 1 from Mkdirs).
+	if rev, err := app.SVN.Youngest(serveLink); err != nil || rev != 1 {
+		t.Fatalf("Youngest(serveLink) = %d, %v; want 1", rev, err)
 	}
 	// Hook entries are installed into the original directory's hooks folder.
 	if _, err := os.Stat(filepath.Join(external, "hooks", "pre-commit")); err != nil {
@@ -100,10 +109,10 @@ func TestImportKeepInPlaceLeavesOriginalDirectory(t *testing.T) {
 			t.Fatalf("hook entry missing: %v", err)
 		}
 	}
-	// A second scan must still see the alias, and report the repo as already registered.
-	res2, err := app.ScanRepos(reposDir, System)
+	// A rescan of the original directory reports the repository as already registered.
+	res2, err := app.ScanRepos(filepath.Dir(external), System)
 	if err != nil {
-		t.Fatalf("ScanRepos(reposDir): %v", err)
+		t.Fatalf("ScanRepos(external): %v", err)
 	}
 	if len(res2.Existing) != 1 || res2.Existing[0] != "legacy" {
 		t.Fatalf("existing = %v, want [legacy]", res2.Existing)
@@ -145,18 +154,60 @@ func TestDeleteExternalRepoKeepsOriginalDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ImportRepo: %v", err)
 	}
-	if err := app.DeleteRepo(repo.ID, false, System); err != nil {
+	if err := app.DeleteRepo(repo.ID, false, false, System); err != nil {
 		t.Fatalf("DeleteRepo: %v", err)
 	}
-	if isDirLink(filepath.Join(reposDir, "keepme")) {
-		t.Fatal("alias link still exists after delete")
+	if isDirLink(filepath.Join(app.ServeRoot(), "keepme")) {
+		t.Fatal("serve link still exists after delete")
+	}
+	if _, err := os.Lstat(filepath.Join(reposDir, "keepme")); !os.IsNotExist(err) {
+		t.Fatalf("repos_dir must stay free of links: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(external, "format")); err != nil {
 		t.Fatalf("original repository was removed: %v", err)
 	}
 }
 
-func TestRenameExternalRepoMovesOnlyAlias(t *testing.T) {
+func TestPermanentDeleteRemovesRepositoryDirectory(t *testing.T) {
+	reposDir := filepath.Join(t.TempDir(), "repos")
+	app := newTestApp(t, reposDir)
+	external := filepath.Join(t.TempDir(), "external", "gone")
+	createNativeRepo(t, app, external)
+
+	repo, err := app.ImportRepo(external, RepoInput{Name: "gone", KeepInPlace: true}, System)
+	if err != nil {
+		t.Fatalf("ImportRepo: %v", err)
+	}
+	if err := app.DeleteRepo(repo.ID, true, false, System); err != nil {
+		t.Fatalf("DeleteRepo: %v", err)
+	}
+	if _, err := os.Stat(external); !os.IsNotExist(err) {
+		t.Fatalf("repository directory still exists after permanent delete: %v", err)
+	}
+	if isDirLink(filepath.Join(app.ServeRoot(), "gone")) {
+		t.Fatal("serve link still exists after delete")
+	}
+}
+
+func TestDeleteManagedRepoKeepsDirectoryWhenNotPermanent(t *testing.T) {
+	reposDir := filepath.Join(t.TempDir(), "repos")
+	app := newTestApp(t, reposDir)
+	external := filepath.Join(t.TempDir(), "external", "managed")
+	createNativeRepo(t, app, external)
+
+	repo, err := app.ImportRepo(external, RepoInput{Name: "managed"}, System)
+	if err != nil {
+		t.Fatalf("ImportRepo: %v", err)
+	}
+	if err := app.DeleteRepo(repo.ID, false, false, System); err != nil {
+		t.Fatalf("DeleteRepo: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo.Path, "format")); err != nil {
+		t.Fatalf("repository data was removed although permanent=false: %v", err)
+	}
+}
+
+func TestRenameExternalRepoMovesOnlyServeLink(t *testing.T) {
 	reposDir := filepath.Join(t.TempDir(), "repos")
 	app := newTestApp(t, reposDir)
 	external := filepath.Join(t.TempDir(), "external", "oldname")
@@ -173,14 +224,45 @@ func TestRenameExternalRepoMovesOnlyAlias(t *testing.T) {
 	if renamed.Name != "newname" || !sameDir(renamed.Path, external) {
 		t.Fatalf("renamed = %s at %s, want newname at %s", renamed.Name, renamed.Path, external)
 	}
-	if isDirLink(filepath.Join(reposDir, "oldname")) {
-		t.Fatal("old alias link still exists")
+	if isDirLink(filepath.Join(app.ServeRoot(), "oldname")) {
+		t.Fatal("old serve link still exists")
 	}
-	if !isDirLink(filepath.Join(reposDir, "newname")) {
-		t.Fatal("new alias link missing")
+	if !isDirLink(filepath.Join(app.ServeRoot(), "newname")) {
+		t.Fatal("new serve link missing")
+	}
+	if _, err := os.Lstat(filepath.Join(reposDir, "oldname")); !os.IsNotExist(err) {
+		t.Fatal("repos_dir must not contain a link for the renamed repository")
 	}
 	if _, err := os.Stat(filepath.Join(external, "format")); err != nil {
 		t.Fatalf("original repository was moved: %v", err)
+	}
+}
+
+func TestSyncServeLinksReplacesLegacyRepoDirLink(t *testing.T) {
+	reposDir := filepath.Join(t.TempDir(), "repos")
+	app := newTestApp(t, reposDir)
+	external := filepath.Join(t.TempDir(), "external", "legacy")
+	createNativeRepo(t, app, external)
+
+	// Simulate a repository imported by an older version: the link lived inside repos_dir.
+	if err := createDirLink(external, filepath.Join(reposDir, "legacy")); err != nil {
+		t.Fatalf("createDirLink: %v", err)
+	}
+	repo := model.SvnRepo{Name: "legacy", Path: external, External: true, Enabled: true, SvnEnabled: true, HTTPEnabled: true}
+	if err := app.DB.Create(&repo).Error; err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+	if err := app.SyncServeLinks(); err != nil {
+		t.Fatalf("SyncServeLinks: %v", err)
+	}
+	if !isDirLink(filepath.Join(app.ServeRoot(), "legacy")) {
+		t.Fatal("serve link missing after sync")
+	}
+	if _, err := os.Lstat(filepath.Join(reposDir, "legacy")); !os.IsNotExist(err) {
+		t.Fatalf("legacy link inside repos_dir still exists: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(external, "format")); err != nil {
+		t.Fatalf("repository data was removed: %v", err)
 	}
 }
 

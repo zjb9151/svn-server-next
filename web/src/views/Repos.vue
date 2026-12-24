@@ -155,7 +155,7 @@
             <template #title>部分仓库不在当前存储目录</template>
             <div style="font-size: 12px; line-height: 1.7">
               选择「复制到当前仓储目录」会按现有逻辑把仓库复制/移动到 <span class="mono">{{ reposDir }}</span>；
-              选择「维持原有仓储目录」只把仓库纳入管理，不移动数据（会在存储目录创建指向原目录的链接）。
+              选择「维持原有仓储目录」只把仓库纳入管理，不移动数据（仓库目录保持原位，仍可通过 URL 访问）。
             </div>
           </el-alert>
         </div>
@@ -227,7 +227,7 @@ const importProgress = ref(0)
 const renameMap = ref({}) // map of original name to new name
 // How each repository found outside the configured repos_dir should be imported:
 // 'copy' moves a copy into repos_dir (the historical behaviour), 'keep' registers it in
-// place and only links it into repos_dir.
+// place without copying or moving its data.
 const modes = reactive({})
 
 const shown = computed(() => {
@@ -343,8 +343,8 @@ async function startImport() {
     for (const repo of toImport) {
       const newName = renameMap.value[repo.name] || repo.name
       // Repositories outside repos_dir either move a copy into <repos_dir>/<newName>
-      // (default) or stay in place and are only linked into repos_dir when the admin
-      // chose "保留原目录".
+      // (default) or stay in place and are only registered when the admin chose
+      // "维持原有仓储目录".
       await http.post('/repos', {
         name: newName,
         description: '',

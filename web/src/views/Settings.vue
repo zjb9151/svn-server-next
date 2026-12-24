@@ -264,13 +264,57 @@
           <el-table-column label="启动时间" width="160"><template #default="{ row }">{{ fmtTime(row.started_at) }}</template></el-table-column>
           <el-table-column label="错误" prop="last_error" show-overflow-tooltip />
         </el-table>
-        <h4>系统告警 <el-button v-if="isAdmin && alerts.length" size="small" @click="resolveAll">全部标记已处理</el-button></h4>
-        <el-table :data="alerts" size="small">
-          <el-table-column label="时间" width="160"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
-          <el-table-column label="级别" width="80"><template #default="{ row }"><el-tag size="small" :type="row.level === 'error' ? 'danger' : 'warning'">{{ row.level }}</el-tag></template></el-table-column>
-          <el-table-column label="来源" prop="source" width="100" />
-          <el-table-column label="内容" prop="message" />
+        <h4 style="display: flex; align-items: center; gap: 8px">
+          未处理告警
+          <el-tag v-if="alerts.length" size="small" type="danger" round>{{ alerts.length }}</el-tag>
+          <span class="spacer" />
+          <template v-if="isAdmin && alerts.length">
+            <el-button size="small" @click="readAll">全部标记已读</el-button>
+            <el-button size="small" type="primary" @click="resolveAll">全部标记已处理</el-button>
+          </template>
+        </h4>
+        <el-table :data="alerts" size="small" empty-text="暂无未处理告警" @row-click="openAlertDetail" row-class-name="alert-click-row">
+          <el-table-column label="时间" width="150"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
+          <el-table-column label="级别" width="76"><template #default="{ row }"><el-tag size="small" :type="row.level === 'error' ? 'danger' : 'warning'">{{ row.level === 'error' ? '错误' : '警告' }}</el-tag></template></el-table-column>
+          <el-table-column label="来源" prop="source" width="96" />
+          <el-table-column label="内容" prop="message" show-overflow-tooltip />
+          <el-table-column label="读取状态" width="80">
+            <template #default="{ row }">
+              <span v-if="row.read" class="chip">已读</span>
+              <span v-else class="chip brand">未读</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="150">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click.stop="openAlertDetail(row)">查看</el-button>
+              <el-button v-if="isAdmin && !row.read" link type="primary" size="small" @click.stop="markAlertRead(row)">已读</el-button>
+              <el-button v-if="isAdmin" link type="success" size="small" @click.stop="resolveAlert(row)">已处理</el-button>
+            </template>
+          </el-table-column>
         </el-table>
+        <el-dialog v-model="alertDlg" title="告警详情" width="600px" append-to-body>
+          <template v-if="alertDetail">
+            <el-descriptions :column="2" border size="small">
+              <el-descriptions-item label="级别">
+                <el-tag size="small" :type="alertDetail.level === 'error' ? 'danger' : 'warning'">{{ alertDetail.level === 'error' ? '错误' : '警告' }}</el-tag>
+              </el-descriptions-item>
+              <el-descriptions-item label="来源">{{ alertDetail.source || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="发生时间">{{ fmtTime(alertDetail.created_at) }}</el-descriptions-item>
+              <el-descriptions-item label="读取状态">
+                <span class="chip" :class="alertDetail.read ? '' : 'brand'">{{ alertDetail.read ? '已读' : '未读' }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="已读时间">{{ fmtTime(alertDetail.read_at) }}</el-descriptions-item>
+              <el-descriptions-item label="处理时间">{{ fmtTime(alertDetail.resolved_at) }}</el-descriptions-item>
+              <el-descriptions-item label="处理人" :span="2">{{ alertDetail.resolved_by || '-' }}</el-descriptions-item>
+            </el-descriptions>
+            <pre class="output" style="margin-top: 12px">{{ alertDetail.message }}</pre>
+          </template>
+          <template #footer>
+            <el-button @click="alertDlg = false">关闭</el-button>
+            <el-button v-if="isAdmin && alertDetail && !alertDetail.read" @click="markAlertRead(alertDetail)">标记已读</el-button>
+            <el-button v-if="isAdmin && alertDetail" type="primary" @click="resolveAlert(alertDetail)">标记已处理</el-button>
+          </template>
+        </el-dialog>
       </el-tab-pane>
 
       <el-tab-pane label="系统日志" name="syslog" lazy>
@@ -310,6 +354,8 @@ const reloadCmd = ref('')
 const saving = ref(false)
 const status = ref(null)
 const alerts = ref([])
+const alertDlg = ref(false)
+const alertDetail = ref(null)
 const autostart = ref(null)
 const autostartBusy = ref(false)
 const sysLogs = ref([])
@@ -469,7 +515,31 @@ async function applyServices() {
 }
 async function resolveAll() {
   await http.post('/alerts/resolve', { ids: [] })
-  loadStatus()
+  ElMessage.success('已全部标记为已处理')
+  await loadStatus()
+}
+async function readAll() {
+  await http.post('/alerts/read', { ids: [] })
+  ElMessage.success('已全部标记为已读')
+  await loadStatus()
+}
+function openAlertDetail(row) {
+  alertDetail.value = row
+  alertDlg.value = true
+}
+async function markAlertRead(row) {
+  await http.post(`/alerts/${row.id}/read`, {})
+  ElMessage.success('已标记为已读')
+  await loadStatus()
+  if (alertDlg.value && alertDetail.value?.id === row.id) {
+    alertDetail.value = (await http.get(`/alerts/${row.id}`).catch(() => null)) || alertDetail.value
+  }
+}
+async function resolveAlert(row) {
+  await http.post(`/alerts/${row.id}/resolve`, {})
+  ElMessage.success('已标记为已处理')
+  await loadStatus()
+  alertDlg.value = false
 }
 async function loadLogs() {
   sysLogs.value = await http.get('/system/logs', { params: { lines: logLines.value, keyword: logKw.value } })

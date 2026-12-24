@@ -318,6 +318,9 @@ func (m *Manager) Apply() error {
 	if err := m.app.SyncAccess(); err != nil {
 		return err
 	}
+	if err := m.app.SyncServeLinks(); err != nil {
+		return err
+	}
 	errs := []error{}
 	if err := m.applySvnserve(); err != nil {
 		errs = append(errs, err)
@@ -387,7 +390,7 @@ func (m *Manager) applySvnserve() error {
 	if err := m.writeSvnserveConf(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(cfg.Storage.ReposDir, 0o755); err != nil {
+	if err := os.MkdirAll(m.app.ServeRoot(), 0o755); err != nil {
 		return err
 	}
 	svnLog := filepath.Join(m.logDir(), svnserveAccessLogName)
@@ -400,7 +403,7 @@ func (m *Manager) applySvnserve() error {
 		_ = f.Close()
 		m.app.Chown(svnLog, false)
 	}
-	args := []string{"-d", "--foreground", "-r", cfg.Storage.ReposDir, "--config-file", m.svnserveConf(),
+	args := []string{"-d", "--foreground", "-r", m.app.ServeRoot(), "--config-file", m.svnserveConf(),
 		"--listen-port", strconv.Itoa(cfg.Svnserve.Port), "--log-file", svnLog}
 	if cfg.Svnserve.ListenHost != "" {
 		args = append(args, "--listen-host", cfg.Svnserve.ListenHost)

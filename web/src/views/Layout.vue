@@ -48,6 +48,11 @@
           <template v-if="ui.crumb"><span class="sep">/</span><span class="cur">{{ ui.crumb }}</span></template>
         </div>
         <span class="spacer" />
+        <button class="alert-bell" :title="ui.alertCount ? `${ui.alertCount} 条未处理告警` : '暂无未处理告警'" @click="alertOpen = true">
+          <el-icon><Bell /></el-icon>
+          <span v-if="ui.alertCount" class="alert-bell-badge">{{ ui.alertCount > 99 ? '99+' : ui.alertCount }}</span>
+          <span v-if="ui.unreadAlerts && !ui.alertCount" class="alert-bell-dot" />
+        </button>
         <span class="pill"><span class="dot ok" />私有部署</span>
         <el-tag v-if="!isAdmin" type="info" size="small" style="margin-right: 12px">只读</el-tag>
         <el-dropdown @command="onCmd">
@@ -83,6 +88,8 @@
         <el-button type="primary" @click="savePw">保存</el-button>
       </template>
     </el-dialog>
+
+    <AlertCenter v-model="alertOpen" :focus-id="alertFocusId" @changed="onAlertsChanged" />
   </div>
 </template>
 
@@ -92,10 +99,38 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import http from '../api'
 import { session, isAdmin, ui, loadOverview } from '../store'
+import AlertCenter from '../components/AlertCenter.vue'
 
 const route = useRoute()
 const router = useRouter()
 const q = ref('')
+const alertOpen = ref(false)
+const alertFocusId = ref(0)
+
+function onAlertsChanged() {
+  loadOverview()
+  ui.alertVersion++
+}
+
+watch(alertOpen, (open) => {
+  if (!open) alertFocusId.value = 0
+})
+
+// Allow pages (e.g. the dashboard alert panel) to open the alert center through ?alerts=1.
+watch(
+  () => route.query.alerts,
+  (v) => {
+    if (v) {
+      alertFocusId.value = Number(route.query.alertId) || 0
+      alertOpen.value = true
+      const query = { ...route.query }
+      delete query.alerts
+      delete query.alertId
+      router.replace({ path: route.path, query })
+    }
+  },
+  { immediate: true },
+)
 
 const workNav = computed(() => [
   { to: '/', label: '概览', icon: 'Odometer' },
@@ -344,6 +379,52 @@ async function savePw() {
 }
 .spacer {
   flex: 1;
+}
+.alert-bell {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--text-2);
+  cursor: pointer;
+  font-size: 16px;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.alert-bell:hover {
+  color: var(--brand);
+  border-color: #b9dff5;
+  background: #f4faff;
+}
+.alert-bell-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #e5484d;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: 0 0 0 2px #f4f8fb;
+  box-sizing: border-box;
+}
+.alert-bell-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand);
 }
 .pill {
   display: inline-flex;

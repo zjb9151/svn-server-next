@@ -36,7 +36,7 @@ func (m *Manager) siteConf(cfg config.Config, certFile, keyFile string) string {
         AuthzSVNAccessFile %s
         Require valid-user
     </Location>
-`, loc, q(cfg.Storage.ReposDir), cfg.SVN.Realm, q(m.app.HtpasswdFile()), q(m.app.AuthzHTTPFile()))
+`, loc, q(m.app.ServeRoot()), cfg.SVN.Realm, q(m.app.HtpasswdFile()), q(m.app.AuthzHTTPFile()))
 	}
 	acme := func() {
 		fmt.Fprintf(&b, `    Alias /.well-known/acme-challenge/ %s

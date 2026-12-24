@@ -114,5 +114,7 @@ func (a *App) Alert(level, source, msg string) {
 
 // ResolveAlerts marks alerts of a source as resolved once the condition clears.
 func (a *App) ResolveAlerts(source string) {
-	a.DB.Model(&model.SysAlert{}).Where("source = ? AND resolved = ?", source, false).Update("resolved", true)
+	now := time.Now()
+	a.DB.Model(&model.SysAlert{}).Where("source = ? AND resolved = ?", source, false).
+		Updates(map[string]any{"resolved": true, "resolved_at": &now, "resolved_by": "system"})
 }

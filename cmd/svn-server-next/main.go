@@ -127,8 +127,8 @@ func serve(cfgPath string) error {
 	if err := app.SeedTemplates(); err != nil {
 		slog.Warn("初始化钩子模板失败", "err", err)
 	}
-	if err := app.SyncExternalLinks(); err != nil {
-		slog.Warn("同步外部仓库目录链接失败", "err", err)
+	if err := app.SyncServeLinks(); err != nil {
+		slog.Warn("同步仓库服务目录失败", "err", err)
 	}
 	if v, err := app.SVN.Version(); err != nil {
 		slog.Warn("未检测到 Subversion 命令行工具，仓库相关功能不可用", "err", err)

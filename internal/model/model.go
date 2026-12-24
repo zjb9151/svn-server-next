@@ -71,7 +71,8 @@ type SvnRepo struct {
 	Path        string `gorm:"size:512;not null" json:"path"`
 	Enabled     bool   `gorm:"not null;default:true" json:"enabled"`
 	// External marks a repository kept in its original directory (outside the configured
-	// repos_dir). svnserve/Apache reach it through a directory link at repos_dir/<name>.
+	// repos_dir). svnserve/Apache reach every repository through the internal serve root,
+	// so no link is ever created inside repos_dir itself.
 	External bool `gorm:"not null;default:false" json:"external"`
 	// Per-repository protocol switches, effective only when the global protocol is on.
 	SvnEnabled  bool `gorm:"not null;default:true" json:"svn_enabled"`
@@ -291,12 +292,16 @@ func (SysAuditLog) TableName() string { return "sys_audit_log" }
 
 // SysAlert records service anomalies and certificate expiry warnings shown on the dashboard.
 type SysAlert struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	Level     string    `gorm:"size:16" json:"level"` // warning | error
-	Source    string    `gorm:"size:32;index" json:"source"`
-	Message   string    `gorm:"type:text" json:"message"`
-	Resolved  bool      `gorm:"index" json:"resolved"`
-	CreatedAt time.Time `gorm:"index" json:"created_at"`
+	ID         uint       `gorm:"primaryKey" json:"id"`
+	Level      string     `gorm:"size:16" json:"level"` // warning | error
+	Source     string     `gorm:"size:32;index" json:"source"`
+	Message    string     `gorm:"type:text" json:"message"`
+	Resolved   bool       `gorm:"index" json:"resolved"`
+	Read       bool       `gorm:"column:is_read;index;default:false" json:"read"`
+	ReadAt     *time.Time `json:"read_at"`
+	ResolvedAt *time.Time `json:"resolved_at"`
+	ResolvedBy string     `gorm:"size:64" json:"resolved_by"`
+	CreatedAt  time.Time  `gorm:"index" json:"created_at"`
 }
 
 func (SysAlert) TableName() string { return "sys_alert" }
