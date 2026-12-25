@@ -470,10 +470,31 @@ func (c *Client) RemoveLock(repo, path string) error {
 	return err
 }
 
-// Dump writes a full deltified dump of the repository into w.
-func (c *Client) Dump(ctx context.Context, repo string, w io.Writer) error {
+// DumpOptions controls a repository dump. Incremental dumps cover FromRev:ToRev
+// and must be loaded on top of a repository that already contains FromRev-1.
+type DumpOptions struct {
+	Incremental bool
+	FromRev     int64
+	ToRev       int64
+}
+
+// Dump writes a deltified dump of the repository into w.
+func (c *Client) Dump(ctx context.Context, repo string, w io.Writer, opt DumpOptions) error {
 	var stderr bytes.Buffer
-	cmd := c.cmd(ctx, "svnadmin", "dump", "--quiet", "--deltas", repo)
+	args := []string{"dump", "--quiet", "--deltas"}
+	if opt.Incremental {
+		args = append(args, "--incremental")
+		from, to := opt.FromRev, opt.ToRev
+		if from < 1 {
+			from = 1
+		}
+		if to < from {
+			return fmt.Errorf("svnadmin dump: 增量版本范围无效 r%d:r%d", from, to)
+		}
+		args = append(args, "-r", fmt.Sprintf("%d:%d", from, to))
+	}
+	args = append(args, repo)
+	cmd := c.cmd(ctx, "svnadmin", args...)
 	cmd.Stdout = w
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

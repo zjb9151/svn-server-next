@@ -103,6 +103,7 @@ type settingsInput struct {
 	Server struct {
 		SessionTimeoutMinutes int `json:"session_timeout_minutes"`
 	} `json:"server"`
+	Network    config.NetworkConfig    `json:"network"`
 	Storage    StorageInput            `json:"storage"`
 	Log        config.LogConfig        `json:"log"`
 	SVN        config.SVNConfig        `json:"svn"`
@@ -128,6 +129,7 @@ func (s *Server) saveSettings(c *gin.Context) {
 	old := s.app.Cfg.Get()
 	next, err := s.app.Cfg.Update(func(cfg *config.Config) {
 		cfg.Server.SessionTimeoutMinutes = in.Server.SessionTimeoutMinutes
+		cfg.Network = in.Network
 		cfg.Storage.ReposDir = strings.TrimSpace(in.Storage.ReposDir)
 		cfg.Storage.BackupDir = strings.TrimSpace(in.Storage.BackupDir)
 		in.Log.File = cfg.Log.File
@@ -146,6 +148,7 @@ func (s *Server) saveSettings(c *gin.Context) {
 		failErr(c, err)
 		return
 	}
+	_ = s.app.SyncBackupStorageFromConfig()
 	logx.SetLevel(next.Log.Level)
 	s.app.RefreshSVN()
 	s.app.Components.InvalidateLocal()

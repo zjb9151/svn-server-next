@@ -4,6 +4,8 @@ server:
     session_timeout_minutes: 120
     autostart: false
     init_admin_password: ""
+network:
+    listen_host: 0.0.0.0
 log:
     level: info
     file: C:\Projects\svn-server-next\data\logs\svn-server-next.log
@@ -24,7 +26,6 @@ svn:
     realm: svn-server-next
 svnserve:
     enabled: true
-    listen_host: 0.0.0.0
     port: 3690
 apache:
     http_enabled: true

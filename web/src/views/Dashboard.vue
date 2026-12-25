@@ -102,7 +102,12 @@
           </template>
         </div>
         <div class="panel">
-          <div class="panel-title">最近操作</div>
+          <div class="alert-panel-head">
+            <div class="panel-title">最近操作</div>
+            <el-button link type="primary" size="small" @click="openAudit()">
+              查看全部
+            </el-button>
+          </div>
           <div v-if="!data.recent_audit.length" class="empty-box" style="margin-top: 12px">暂无操作记录</div>
           <template v-else>
             <div v-for="l in data.recent_audit" :key="l.id" class="audit-item">
@@ -139,6 +144,10 @@ watch(
 
 function openAlerts(id) {
   router.push({ path: '/', query: id ? { alerts: '1', alertId: String(id) } : { alerts: '1' } }).catch(() => {})
+}
+
+function openAudit() {
+  router.push('/audit').catch(() => {})
 }
 
 async function markAlertRead(a) {

@@ -15,6 +15,7 @@ import (
 
 type Config struct {
 	Server     ServerConfig     `yaml:"server" json:"server"`
+	Network    NetworkConfig    `yaml:"network" json:"network"`
 	Log        LogConfig        `yaml:"log" json:"log"`
 	Storage    StorageConfig    `yaml:"storage" json:"storage"`
 	Database   DatabaseConfig   `yaml:"database" json:"database"`
@@ -39,6 +40,14 @@ type ComponentsConfig struct {
 type AlertConfig struct {
 	// WebhookURL receives JSON POSTs for service failures and certificate expiry. Empty disables push.
 	WebhookURL string `yaml:"webhook_url" json:"webhook_url"`
+}
+
+// NetworkConfig holds the shared bind address of every protocol service.
+// ListenHost is the local IP used by both svnserve (svn://) and Apache (http/https):
+// "0.0.0.0" (or empty) binds all IPv4 interfaces, "::" all interfaces, or a specific
+// local address restricts both protocols to that interface.
+type NetworkConfig struct {
+	ListenHost string `yaml:"listen_host" json:"listen_host"`
 }
 
 type ServerConfig struct {
@@ -86,9 +95,11 @@ type SVNConfig struct {
 }
 
 type SvnserveConfig struct {
-	Enabled    bool   `yaml:"enabled" json:"enabled"`
-	ListenHost string `yaml:"listen_host" json:"listen_host"`
-	Port       int    `yaml:"port" json:"port"`
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	Port    int  `yaml:"port" json:"port"`
+	// ListenHost is deprecated: network.listen_host is now the bind address shared with
+	// Apache. It is only read so older config.yaml files migrate on load and never written back.
+	ListenHost string `yaml:"listen_host,omitempty" json:"-"`
 }
 
 type ApacheModule struct {
@@ -147,11 +158,12 @@ type RetentionConfig struct {
 func Default() *Config {
 	c := &Config{
 		Server:   ServerConfig{Listen: ":8080", SessionTimeoutMinutes: 120},
+		Network:  NetworkConfig{ListenHost: "0.0.0.0"},
 		Log:      LogConfig{Level: "info", MaxSizeMB: 50, MaxBackups: 10, MaxAgeDays: 30},
 		Storage:  StorageConfig{DataDir: "data"},
 		Database: DatabaseConfig{Driver: "sqlite"},
 		SVN:      SVNConfig{Realm: "svn-server-next"},
-		Svnserve: SvnserveConfig{Enabled: true, ListenHost: "0.0.0.0", Port: 3690},
+		Svnserve: SvnserveConfig{Enabled: true, Port: 3690},
 		Apache: ApacheConfig{
 			HTTPEnabled: false, HTTPPort: 80, HTTPSEnabled: false, HTTPSPort: 443,
 			LocationPath: "/svn", Mode: "managed", ServerName: "localhost",
@@ -170,6 +182,73 @@ func Default() *Config {
 		c.Apache.Binary = "httpd"
 	}
 	return c
+}
+
+// NormalizeListenHost trims the configured bind address and turns empty into the
+// wildcard "0.0.0.0" so both svnserve and Apache always receive an explicit address.
+func NormalizeListenHost(host string) string {
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if h == "" {
+		return "0.0.0.0"
+	}
+	return h
+}
+
+// ListenAll reports whether the configured bind address accepts connections on every
+// interface ("" / "0.0.0.0" / "::").
+func ListenAll(host string) bool {
+	h := NormalizeListenHost(host)
+	if h == "0.0.0.0" || h == "::" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsUnspecified()
+}
+
+// HostPort renders host:port for a specific address, bracketing IPv6 literals.
+func HostPort(host string, port int) string {
+	return net.JoinHostPort(NormalizeListenHost(host), fmt.Sprintf("%d", port))
+}
+
+// ListenDirective returns the value for an Apache "Listen" directive: the bare port for
+// a wildcard address (Apache's own notation for every interface) or host:port otherwise.
+func ListenDirective(host string, port int) string {
+	if ListenAll(host) {
+		return fmt.Sprintf("%d", port)
+	}
+	return HostPort(host, port)
+}
+
+// VirtualHostAddr returns the address for "<VirtualHost ...>": "*:<port>" for a wildcard
+// address, host:port for a specific one.
+func VirtualHostAddr(host string, port int) string {
+	if ListenAll(host) {
+		return fmt.Sprintf("*:%d", port)
+	}
+	return HostPort(host, port)
+}
+
+// ProbeHost returns a loopback address usable for checking that a service bound to the
+// configured address is listening.
+func ProbeHost(host string) string {
+	if ListenAll(host) {
+		return "127.0.0.1"
+	}
+	return NormalizeListenHost(host)
+}
+
+// ValidateListenHost checks the shared bind address used by svnserve and Apache.
+// An IP literal (v4 or v6) or a resolvable host name is accepted; a port, space or path
+// is not, because the address is combined with each protocol's own port.
+func ValidateListenHost(host string) error {
+	h := NormalizeListenHost(host)
+	if ip := net.ParseIP(h); ip != nil {
+		return nil
+	}
+	if strings.ContainsAny(h, "/\\ :@") {
+		return fmt.Errorf("network.listen_host 无效: %q（请填写本机 IP 地址，或 0.0.0.0 表示监听全部网卡，不要带端口）", host)
+	}
+	return nil
 }
 
 // RealmForHost derives the SVN authentication realm from the site domain.
@@ -204,6 +283,16 @@ func (c *Config) applyDefaults(baseDir string) {
 	if c.Server.SessionTimeoutMinutes <= 0 {
 		c.Server.SessionTimeoutMinutes = d.Server.SessionTimeoutMinutes
 	}
+	// The bind address is shared by svnserve and Apache. Older files kept it under
+	// svnserve.listen_host, so migrate that value once and drop the duplicate; an
+	// explicitly configured network.listen_host always wins.
+	if h := strings.TrimSpace(c.Svnserve.ListenHost); h != "" {
+		if strings.TrimSpace(c.Network.ListenHost) == "" {
+			c.Network.ListenHost = h
+		}
+		c.Svnserve.ListenHost = ""
+	}
+	c.Network.ListenHost = NormalizeListenHost(c.Network.ListenHost)
 	if c.Log.Level == "" {
 		c.Log.Level = "info"
 	}
@@ -305,6 +394,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s 端口无效: %d", k, p)
 		}
 	}
+	if err := ValidateListenHost(c.Network.ListenHost); err != nil {
+		return err
+	}
 	if c.Apache.HTTPEnabled && c.Apache.HTTPSEnabled && c.Apache.HTTPPort == c.Apache.HTTPSPort {
 		return fmt.Errorf("HTTP 与 HTTPS 端口不能相同")
 	}
@@ -347,6 +439,22 @@ func Load(path string) (*Store, error) {
 		return nil, err
 	}
 	raw := *cfg
+	// The bind address used to live under svnserve.listen_host. Detect whether the file
+	// already carries an explicit network.listen_host; when it does not, the legacy value
+	// is promoted so older installations keep their configured interface for both protocols.
+	var probe struct {
+		Network *struct {
+			ListenHost *string `yaml:"listen_host"`
+		} `yaml:"network"`
+	}
+	if err == nil {
+		_ = yaml.Unmarshal(data, &probe)
+	}
+	if probe.Network == nil || probe.Network.ListenHost == nil {
+		if h := strings.TrimSpace(cfg.Svnserve.ListenHost); h != "" {
+			cfg.Network.ListenHost = h
+		}
+	}
 	cfg.applyDefaults(filepath.Dir(abs))
 	AdoptLocalRuntime(cfg)
 	if err := cfg.Validate(); err != nil {

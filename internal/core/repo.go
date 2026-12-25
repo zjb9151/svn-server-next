@@ -857,7 +857,7 @@ func (a *App) DeleteRepo(id uint, permanent bool, deleteBackups bool, act Actor)
 			var recs []model.SvnBackupRecord
 			tx.Where("repo_id = ?", r.ID).Find(&recs)
 			for _, rec := range recs {
-				_ = os.Remove(rec.File)
+				_ = a.removeBackupFile(rec.File, rec.StorageID)
 			}
 			tx.Where("repo_id = ?", r.ID).Delete(&model.SvnBackupRecord{})
 		}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/zjb9151/svn-server-next/internal/components"
+	"github.com/zjb9151/svn-server-next/internal/config"
 	"github.com/zjb9151/svn-server-next/internal/core"
 )
 
@@ -84,11 +85,6 @@ func (p *proc) stop() {
 	}
 }
 
-// waitPort waits until the port accepts connections, the process exits, or timeout.
-func waitPort(p *proc, port int, timeout time.Duration) error {
-	return waitPortHost(p, "127.0.0.1", port, timeout)
-}
-
 // waitPortHost waits until host:port accepts connections, the process exits, or timeout.
 func waitPortHost(p *proc, host string, port int, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
@@ -118,6 +114,12 @@ func waitPortHost(p *proc, host string, port int, timeout time.Duration) error {
 
 func PortOpen(port int) bool {
 	return dialOpen("127.0.0.1", port)
+}
+
+// PortOpenOn reports whether the port accepts connections at the given bind address.
+// A wildcard address is probed through loopback, a specific address is dialled directly.
+func PortOpenOn(host string, port int) bool {
+	return dialOpen(config.ProbeHost(host), port)
 }
 
 // dialOpen reports whether a TCP connection to host:port succeeds. Wildcard listen
@@ -376,6 +378,16 @@ func (m *Manager) writeSvnserveConf() error {
 	return m.app.WriteFile(m.svnserveConf(), b.Bytes(), 0o640)
 }
 
+// svnserveArgs builds the svnserve command line. The bind address comes from the shared
+// network.listen_host setting so svn:// and http(s):// listen on the same interface.
+func svnserveArgs(cfg config.Config, serveRoot, confFile, accessLog string) []string {
+	args := []string{"-d", "--foreground", "-r", serveRoot, "--config-file", confFile,
+		"--listen-port", strconv.Itoa(cfg.Svnserve.Port), "--log-file", accessLog}
+	// Always pass an explicit address: svnserve defaults to every interface, and the
+	// configured value must override the previous process' binding.
+	return append(args, "--listen-host", config.NormalizeListenHost(cfg.Network.ListenHost))
+}
+
 func (m *Manager) applySvnserve() error {
 	cfg := m.app.Cfg.Get()
 	if !cfg.Svnserve.Enabled {
@@ -403,11 +415,7 @@ func (m *Manager) applySvnserve() error {
 		_ = f.Close()
 		m.app.Chown(svnLog, false)
 	}
-	args := []string{"-d", "--foreground", "-r", m.app.ServeRoot(), "--config-file", m.svnserveConf(),
-		"--listen-port", strconv.Itoa(cfg.Svnserve.Port), "--log-file", svnLog}
-	if cfg.Svnserve.ListenHost != "" {
-		args = append(args, "--listen-host", cfg.Svnserve.ListenHost)
-	}
+	args := svnserveArgs(cfg, m.app.ServeRoot(), m.svnserveConf(), svnLog)
 	sig := fmt.Sprint(args)
 	if m.svnserve.running() && sig == m.svnSig {
 		return nil // passwd/authz changes are picked up by svnserve automatically
@@ -493,8 +501,9 @@ func (m *Manager) Status() []ProcStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cfg := m.app.Cfg.Get()
+	host := cfg.Network.ListenHost
 	sv := ProcStatus{Name: "svnserve", Enabled: cfg.Svnserve.Enabled,
-		Ports: []PortStat{{"svn", cfg.Svnserve.Port, cfg.Svnserve.Enabled && PortOpen(cfg.Svnserve.Port)}}}
+		Ports: []PortStat{{"svn", cfg.Svnserve.Port, cfg.Svnserve.Enabled && PortOpenOn(host, cfg.Svnserve.Port)}}}
 	procInfo(m.svnserve, &sv)
 
 	// First check SVN version detection
@@ -517,10 +526,10 @@ func (m *Manager) Status() []ProcStatus {
 	}
 	ap := ProcStatus{Name: "apache", Enabled: cfg.Apache.HTTPEnabled || cfg.Apache.HTTPSEnabled, Mode: cfg.Apache.Mode}
 	if cfg.Apache.HTTPEnabled {
-		ap.Ports = append(ap.Ports, PortStat{"http", cfg.Apache.HTTPPort, PortOpen(cfg.Apache.HTTPPort)})
+		ap.Ports = append(ap.Ports, PortStat{"http", cfg.Apache.HTTPPort, PortOpenOn(host, cfg.Apache.HTTPPort)})
 	}
 	if cfg.Apache.HTTPSEnabled {
-		ap.Ports = append(ap.Ports, PortStat{"https", cfg.Apache.HTTPSPort, PortOpen(cfg.Apache.HTTPSPort)})
+		ap.Ports = append(ap.Ports, PortStat{"https", cfg.Apache.HTTPSPort, PortOpenOn(host, cfg.Apache.HTTPSPort)})
 	}
 	if cfg.Apache.Mode == "managed" {
 		procInfo(m.apache, &ap)
@@ -582,7 +591,7 @@ func (m *Manager) Monitor() {
 		}
 		m.mu.Unlock()
 	}
-	if cfg.Apache.Mode == "external" && cfg.Apache.HTTPEnabled && !PortOpen(cfg.Apache.HTTPPort) {
+	if cfg.Apache.Mode == "external" && cfg.Apache.HTTPEnabled && !PortOpenOn(cfg.Network.ListenHost, cfg.Apache.HTTPPort) {
 		m.app.Alert("warning", "apache", fmt.Sprintf("外部 Apache 的 HTTP 端口 %d 未监听", cfg.Apache.HTTPPort))
 	}
 }

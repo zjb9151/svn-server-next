@@ -193,9 +193,11 @@ func (SvnSecret) TableName() string { return "svn_secret" }
 type SvnBackupTask struct {
 	ID        uint       `gorm:"primaryKey" json:"id"`
 	RepoID    uint       `gorm:"not null;uniqueIndex" json:"repo_id"`
-	Cron      string     `gorm:"size:64;not null" json:"cron"`
+	Cron      string     `gorm:"size:256;not null" json:"cron"`
 	Enabled   bool       `gorm:"not null;default:true" json:"enabled"`
 	Keep      int        `gorm:"not null;default:7" json:"keep"`
+	Mode      string     `gorm:"size:16;not null;default:full" json:"mode"` // full | incremental
+	StorageID uint       `gorm:"index" json:"storage_id"`                   // selected backup path; 0 means the default path
 	LastRunAt *time.Time `json:"last_run_at"`
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
@@ -207,24 +209,50 @@ const (
 	BackupRunning = "running"
 	BackupSuccess = "success"
 	BackupFailed  = "failed"
+
+	BackupKindFull        = "full"
+	BackupKindIncremental = "incremental"
 )
 
 type SvnBackupRecord struct {
-	ID         uint       `gorm:"primaryKey" json:"id"`
-	RepoID     uint       `gorm:"index" json:"repo_id"`
-	RepoName   string     `gorm:"size:128" json:"repo_name"`
-	Trigger    string     `gorm:"size:16" json:"trigger"` // manual | scheduled
-	File       string     `gorm:"size:512" json:"file"`
-	Size       int64      `json:"size"`
-	Revision   int64      `json:"revision"`
-	Status     string     `gorm:"size:16" json:"status"`
-	Message    string     `gorm:"type:text" json:"message"`
-	Operator   string     `gorm:"size:64" json:"operator"`
-	StartedAt  time.Time  `json:"started_at"`
-	FinishedAt *time.Time `json:"finished_at"`
+	ID           uint       `gorm:"primaryKey" json:"id"`
+	RepoID       uint       `gorm:"index" json:"repo_id"`
+	RepoName     string     `gorm:"size:128" json:"repo_name"`
+	Trigger      string     `gorm:"size:16" json:"trigger"`                    // manual | scheduled
+	Kind         string     `gorm:"size:16;not null;default:full" json:"kind"` // full | incremental
+	File         string     `gorm:"size:1024" json:"file"`
+	StorageID    uint       `gorm:"index" json:"storage_id"`
+	Size         int64      `json:"size"`
+	Revision     int64      `json:"revision"`      // youngest revision included in this dump
+	BaseRevision int64      `json:"base_revision"` // incremental dumps continue from this revision
+	Status       string     `gorm:"size:16" json:"status"`
+	Message      string     `gorm:"type:text" json:"message"`
+	Operator     string     `gorm:"size:64" json:"operator"`
+	StartedAt    time.Time  `json:"started_at"`
+	FinishedAt   *time.Time `json:"finished_at"`
 }
 
 func (SvnBackupRecord) TableName() string { return "svn_backup_record" }
+
+// SysBackupStorage is one named backup destination. Exactly one row is the default path.
+type SysBackupStorage struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	Name        string    `gorm:"size:128" json:"name"`
+	IsDefault   bool      `gorm:"index;not null;default:false" json:"is_default"`
+	Protocol    string    `gorm:"size:16;not null;default:local" json:"protocol"`
+	Path        string    `gorm:"size:1024;not null" json:"path"`
+	Host        string    `gorm:"size:255" json:"host"`
+	Port        int       `json:"port"`
+	Share       string    `gorm:"size:128" json:"share"`
+	Domain      string    `gorm:"size:128" json:"domain"`
+	Username    string    `gorm:"size:128" json:"username"`
+	PasswordEnc string    `gorm:"size:1024" json:"-"`
+	InsecureTLS bool      `json:"insecure_tls"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+func (SysBackupStorage) TableName() string { return "sys_backup_storage" }
 
 type SslCert struct {
 	ID        uint      `gorm:"primaryKey" json:"id"`
@@ -310,6 +338,6 @@ func All() []any {
 	return []any{
 		&SysUser{}, &SysSession{}, &SvnAccount{}, &SvnGroup{}, &SvnRepo{}, &SvnRepoPermission{},
 		&SvnRepoHook{}, &SvnHookHistory{}, &SvnHookRunLog{}, &HookTemplate{}, &SvnSecret{},
-		&SvnBackupTask{}, &SvnBackupRecord{}, &SslCert{}, &AcmeAccount{}, &DnsAccount{}, &SysAuditLog{}, &SysAlert{},
+		&SvnBackupTask{}, &SvnBackupRecord{}, &SysBackupStorage{}, &SslCert{}, &AcmeAccount{}, &DnsAccount{}, &SysAuditLog{}, &SysAlert{},
 	}
 }

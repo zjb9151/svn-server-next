@@ -47,7 +47,7 @@ func (m *Manager) siteConf(cfg config.Config, certFile, keyFile string) string {
 	}
 	https := cfg.Apache.HTTPSEnabled && certFile != ""
 	if cfg.Apache.HTTPEnabled {
-		fmt.Fprintf(&b, "<VirtualHost *:%d>\n    ServerName %s\n", cfg.Apache.HTTPPort, cfg.Apache.ServerName)
+		fmt.Fprintf(&b, "<VirtualHost %s>\n    ServerName %s\n", config.VirtualHostAddr(cfg.Network.ListenHost, cfg.Apache.HTTPPort), cfg.Apache.ServerName)
 		acme()
 		if https && cfg.Apache.ForceHTTPS {
 			fmt.Fprintf(&b, `    RewriteEngine On
@@ -60,13 +60,13 @@ func (m *Manager) siteConf(cfg config.Config, certFile, keyFile string) string {
 		b.WriteString("</VirtualHost>\n")
 	}
 	if https {
-		fmt.Fprintf(&b, `<VirtualHost *:%d>
+		fmt.Fprintf(&b, `<VirtualHost %s>
     ServerName %s
     SSLEngine on
     SSLCertificateFile %s
     SSLCertificateKeyFile %s
     SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
-`, cfg.Apache.HTTPSPort, cfg.Apache.ServerName, q(certFile), q(keyFile))
+`, config.VirtualHostAddr(cfg.Network.ListenHost, cfg.Apache.HTTPSPort), cfg.Apache.ServerName, q(certFile), q(keyFile))
 		location()
 		b.WriteString("</VirtualHost>\n")
 	}
@@ -99,10 +99,10 @@ func (m *Manager) managedConf(cfg config.Config, site string) string {
 		}
 	}
 	if cfg.Apache.HTTPEnabled {
-		fmt.Fprintf(&b, "Listen %d\n", cfg.Apache.HTTPPort)
+		fmt.Fprintf(&b, "Listen %s\n", config.ListenDirective(cfg.Network.ListenHost, cfg.Apache.HTTPPort))
 	}
 	if cfg.Apache.HTTPSEnabled {
-		fmt.Fprintf(&b, "Listen %d\nSSLSessionCache shmcb:%s(512000)\n", cfg.Apache.HTTPSPort, filepath.ToSlash(filepath.Join(run, "ssl_scache")))
+		fmt.Fprintf(&b, "Listen %s\nSSLSessionCache shmcb:%s(512000)\n", config.ListenDirective(cfg.Network.ListenHost, cfg.Apache.HTTPSPort), filepath.ToSlash(filepath.Join(run, "ssl_scache")))
 	}
 	logs := m.logDir()
 	fmt.Fprintf(&b, `ServerName %s
@@ -242,13 +242,14 @@ func (m *Manager) startApache(cfg config.Config, path string) error {
 	if !cfg.Apache.HTTPEnabled {
 		port = cfg.Apache.HTTPSPort
 	}
+	host := config.ProbeHost(cfg.Network.ListenHost)
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
 		var p *proc
 		p, err = startProc("apache", filepath.Join(m.logDir(), "apache-stdout.log"), 0, 0, false,
 			cfg.Apache.Binary, "-f", path, "-DFOREGROUND")
 		if err == nil {
-			if err = waitPort(p, port, 15*time.Second); err == nil {
+			if err = waitPortHost(p, host, port, 15*time.Second); err == nil {
 				m.apache = p
 				slog.Info("Apache 已启动", "port", port, "pid", p.cmd.Process.Pid)
 				return nil
@@ -259,6 +260,20 @@ func (m *Manager) startApache(cfg config.Config, path string) error {
 		time.Sleep(time.Second)
 	}
 	return err
+}
+
+// appendListenDirectives writes the Listen lines for the generated Apache include file.
+// A specific bind address is always emitted (even on ports 80/443) because the external
+// Apache would otherwise keep listening on every interface; for the wildcard address only
+// non-default ports are added, matching the historical output.
+func appendListenDirectives(b *bytes.Buffer, cfg config.Config) {
+	all := config.ListenAll(cfg.Network.ListenHost)
+	if cfg.Apache.HTTPEnabled && (cfg.Apache.HTTPPort != 80 || !all) {
+		fmt.Fprintf(b, "Listen %s\n", config.ListenDirective(cfg.Network.ListenHost, cfg.Apache.HTTPPort))
+	}
+	if cfg.Apache.HTTPSEnabled && (cfg.Apache.HTTPSPort != 443 || !all) {
+		fmt.Fprintf(b, "Listen %s\n", config.ListenDirective(cfg.Network.ListenHost, cfg.Apache.HTTPSPort))
+	}
 }
 
 // applyExternal writes an include file for a system Apache and runs the configured test/reload commands.
@@ -274,12 +289,7 @@ func (m *Manager) applyExternal(cfg config.Config, enabled bool, certFile, keyFi
 		}
 		var b bytes.Buffer
 		b.WriteString("### 此文件由 svn-server-next 自动生成，请勿手动修改\n")
-		if cfg.Apache.HTTPEnabled && cfg.Apache.HTTPPort != 80 {
-			fmt.Fprintf(&b, "Listen %d\n", cfg.Apache.HTTPPort)
-		}
-		if cfg.Apache.HTTPSEnabled && cfg.Apache.HTTPSPort != 443 {
-			fmt.Fprintf(&b, "Listen %d\n", cfg.Apache.HTTPSPort)
-		}
+		appendListenDirectives(&b, cfg)
 		b.WriteString(m.siteConf(cfg, certFile, keyFile))
 		content = b.String()
 	} else {
