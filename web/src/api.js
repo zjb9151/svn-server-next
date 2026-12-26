@@ -71,6 +71,19 @@ export function fmtSize(n) {
   return `${i ? n.toFixed(1) : n} ${u[i]}`
 }
 
+export function fmtSpeed(bps) {
+  if (bps == null || Number.isNaN(bps) || bps < 0) return '-'
+  const u = ['B/s', 'KB/s', 'MB/s', 'GB/s']
+  let n = Number(bps)
+  let i = 0
+  while (n >= 1024 && i < u.length - 1) {
+    n /= 1024
+    i++
+  }
+  const digits = i === 0 ? 0 : n >= 100 ? 0 : n >= 10 ? 1 : 2
+  return `${n.toFixed(digits)} ${u[i]}`
+}
+
 export function fmtTime(t) {
   // Keep the original falsy handling (null/undefined/''/0/false → '-') so callers
   // never see a changed result for unset values.

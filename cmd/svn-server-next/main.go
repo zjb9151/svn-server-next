@@ -145,6 +145,7 @@ func serve(cfgPath string) error {
 		return err
 	}
 	svc := service.New(app)
+	svc.StartNetSpeedSampler()
 	if err := svc.Apply(); err != nil {
 		slog.Error("服务启动存在错误", "err", err)
 	}
@@ -173,6 +174,7 @@ func serve(cfgPath string) error {
 	app.StartScheduler()
 	app.AddJob("@every 30s", "monitor", svc.Monitor)
 	app.AddJob("@every 30s", "svn-login-scan", svc.ScanLoginLogs)
+	app.AddJob("@every 30s", "svn-op-scan", svc.ScanSvnClientOps)
 	app.AddJob("17 3 * * *", "cert-check", app.CheckCerts)
 	app.AddJob("37 4 * * *", "log-cleanup", app.CleanupLogs)
 	go app.CheckCerts()

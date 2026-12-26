@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -42,12 +43,14 @@ type AlertConfig struct {
 	WebhookURL string `yaml:"webhook_url" json:"webhook_url"`
 }
 
-// NetworkConfig holds the shared bind address of every protocol service.
+// NetworkConfig holds settings shared by every protocol service.
 // ListenHost is the local IP used by both svnserve (svn://) and Apache (http/https):
 // "0.0.0.0" (or empty) binds all IPv4 interfaces, "::" all interfaces, or a specific
 // local address restricts both protocols to that interface.
+// LocationPath is the URL prefix shared by svn:// and http(s):// checkout URLs, e.g. /svn.
 type NetworkConfig struct {
-	ListenHost string `yaml:"listen_host" json:"listen_host"`
+	ListenHost   string `yaml:"listen_host" json:"listen_host"`
+	LocationPath string `yaml:"location_path" json:"location_path"`
 }
 
 type ServerConfig struct {
@@ -114,8 +117,10 @@ type ApacheConfig struct {
 	HTTPSPort    int    `yaml:"https_port" json:"https_port"`
 	ForceHTTPS   bool   `yaml:"force_https" json:"force_https"`
 	ServerName   string `yaml:"server_name" json:"server_name"`
-	// LocationPath is the URL prefix for repositories, e.g. /svn
-	LocationPath string `yaml:"location_path" json:"location_path"`
+	// LocationPath is deprecated: network.location_path is now the shared URL prefix
+	// for svn:// and http(s)://. It is only read so older config.yaml files migrate
+	// on load and is never written back.
+	LocationPath string `yaml:"location_path,omitempty" json:"location_path,omitempty"`
 	// Mode: managed (svn-server-next runs httpd with a generated config) or external
 	// (config is written to IncludeFile and ReloadCommand is executed).
 	Mode          string         `yaml:"mode" json:"mode"`
@@ -158,7 +163,7 @@ type RetentionConfig struct {
 func Default() *Config {
 	c := &Config{
 		Server:   ServerConfig{Listen: ":8080", SessionTimeoutMinutes: 120},
-		Network:  NetworkConfig{ListenHost: "0.0.0.0"},
+		Network:  NetworkConfig{ListenHost: "0.0.0.0", LocationPath: "/svn"},
 		Log:      LogConfig{Level: "info", MaxSizeMB: 50, MaxBackups: 10, MaxAgeDays: 30},
 		Storage:  StorageConfig{DataDir: "data"},
 		Database: DatabaseConfig{Driver: "sqlite"},
@@ -166,7 +171,7 @@ func Default() *Config {
 		Svnserve: SvnserveConfig{Enabled: true, Port: 3690},
 		Apache: ApacheConfig{
 			HTTPEnabled: false, HTTPPort: 80, HTTPSEnabled: false, HTTPSPort: 443,
-			LocationPath: "/svn", Mode: "managed", ServerName: "localhost",
+			Mode: "managed", ServerName: "localhost",
 		},
 		ACME:      ACMEConfig{DirectoryURL: "https://acme-v02.api.letsencrypt.org/directory", RenewBeforeDays: 30, AlertBeforeDays: 15},
 		Hooks:     HooksConfig{DefaultTimeoutSeconds: 30, MaxOutputKB: 64},
@@ -237,6 +242,55 @@ func ProbeHost(host string) string {
 	return NormalizeListenHost(host)
 }
 
+// NormalizeLocationPath trims the shared repository URL prefix and turns empty into "/svn".
+func NormalizeLocationPath(p string) string {
+	p = strings.TrimSpace(strings.ReplaceAll(p, `\`, `/`))
+	if p == "" {
+		return "/svn"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	cleaned := path.Clean(p)
+	if cleaned == "." || cleaned == "" {
+		return "/svn"
+	}
+	return cleaned
+}
+
+// AccessPathPrefix returns the shared URL prefix without a trailing slash, e.g. "/svn".
+func (c Config) AccessPathPrefix() string {
+	p := strings.TrimSpace(c.Network.LocationPath)
+	if p == "" {
+		p = c.Apache.LocationPath
+	}
+	return strings.TrimRight(NormalizeLocationPath(p), "/")
+}
+
+// ValidateLocationPath checks the shared repository URL prefix used by svn:// and http(s)://.
+func ValidateLocationPath(p string) error {
+	raw := strings.TrimSpace(strings.ReplaceAll(p, `\`, `/`))
+	if raw == "" {
+		raw = "/svn"
+	}
+	if !strings.HasPrefix(raw, "/") {
+		raw = "/" + raw
+	}
+	if raw == "/" {
+		return fmt.Errorf("访问路径前缀必须以 / 开头，且不能为根路径")
+	}
+	for _, seg := range strings.Split(strings.Trim(raw, "/"), "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, `:*?"<>|`) {
+			return fmt.Errorf("访问路径前缀无效: %s", p)
+		}
+	}
+	n := NormalizeLocationPath(p)
+	if n == "/" || !strings.HasPrefix(n, "/") {
+		return fmt.Errorf("访问路径前缀必须以 / 开头，且不能为根路径")
+	}
+	return nil
+}
+
 // ValidateListenHost checks the shared bind address used by svnserve and Apache.
 // An IP literal (v4 or v6) or a resolvable host name is accepted; a port, space or path
 // is not, because the address is combined with each protocol's own port.
@@ -293,6 +347,14 @@ func (c *Config) applyDefaults(baseDir string) {
 		c.Svnserve.ListenHost = ""
 	}
 	c.Network.ListenHost = NormalizeListenHost(c.Network.ListenHost)
+	// The URL prefix used to live under apache.location_path. Promote that value
+	// when network.location_path is empty so older installations keep their prefix
+	// for both svn:// and http(s)://.
+	if strings.TrimSpace(c.Network.LocationPath) == "" {
+		c.Network.LocationPath = c.Apache.LocationPath
+	}
+	c.Network.LocationPath = NormalizeLocationPath(c.Network.LocationPath)
+	c.Apache.LocationPath = ""
 	if c.Log.Level == "" {
 		c.Log.Level = "info"
 	}
@@ -342,9 +404,6 @@ func (c *Config) applyDefaults(baseDir string) {
 	}
 	if c.Apache.HTTPSPort <= 0 {
 		c.Apache.HTTPSPort = 443
-	}
-	if c.Apache.LocationPath == "" {
-		c.Apache.LocationPath = "/svn"
 	}
 	if c.Apache.Mode == "" {
 		c.Apache.Mode = "managed"
@@ -397,14 +456,14 @@ func (c *Config) Validate() error {
 	if err := ValidateListenHost(c.Network.ListenHost); err != nil {
 		return err
 	}
+	if err := ValidateLocationPath(c.Network.LocationPath); err != nil {
+		return err
+	}
 	if c.Apache.HTTPEnabled && c.Apache.HTTPSEnabled && c.Apache.HTTPPort == c.Apache.HTTPSPort {
 		return fmt.Errorf("HTTP 与 HTTPS 端口不能相同")
 	}
 	if c.Apache.Mode != "managed" && c.Apache.Mode != "external" {
 		return fmt.Errorf("apache.mode 只能是 managed 或 external")
-	}
-	if len(c.Apache.LocationPath) < 2 || c.Apache.LocationPath[0] != '/' {
-		return fmt.Errorf("apache.location_path 必须以 / 开头，且不能为根路径")
 	}
 	switch c.Log.Level {
 	case "debug", "info", "warn", "error":
@@ -453,6 +512,19 @@ func Load(path string) (*Store, error) {
 	if probe.Network == nil || probe.Network.ListenHost == nil {
 		if h := strings.TrimSpace(cfg.Svnserve.ListenHost); h != "" {
 			cfg.Network.ListenHost = h
+		}
+	}
+	var prefixProbe struct {
+		Network *struct {
+			LocationPath *string `yaml:"location_path"`
+		} `yaml:"network"`
+	}
+	if err == nil {
+		_ = yaml.Unmarshal(data, &prefixProbe)
+	}
+	if prefixProbe.Network == nil || prefixProbe.Network.LocationPath == nil {
+		if p := strings.TrimSpace(cfg.Apache.LocationPath); p != "" {
+			cfg.Network.LocationPath = p
 		}
 	}
 	cfg.applyDefaults(filepath.Dir(abs))

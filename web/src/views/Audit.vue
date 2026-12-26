@@ -24,7 +24,9 @@
         <template #default="{ row }">{{ row.actor }} <span class="muted" v-if="row.actor_type !== 'admin'">({{ row.actor_type }})</span></template>
       </el-table-column>
       <el-table-column label="分类" width="90"><template #default="{ row }">{{ categories[row.category] || row.category }}</template></el-table-column>
-      <el-table-column label="动作" prop="action" width="130" />
+      <el-table-column label="动作" width="130">
+        <template #default="{ row }">{{ actionLabel(row) }}</template>
+      </el-table-column>
       <el-table-column label="对象" prop="target" min-width="160" show-overflow-tooltip />
       <el-table-column label="详情" prop="detail" min-width="200" show-overflow-tooltip />
       <el-table-column label="IP" prop="ip" width="130" />
@@ -41,7 +43,12 @@
 import { onMounted, reactive, ref } from 'vue'
 import http, { fmtTime } from '../api'
 
-const categories = { auth: '登录', admin: '管理员', account: '账号', group: '分组', permission: '权限', repo: '仓库', lock: '锁', hook: '钩子', backup: '备份', cert: '证书', system: '系统' }
+const categories = { auth: '登录', admin: '管理员', account: '账号', group: '分组', permission: '权限', repo: '仓库', lock: '锁', hook: '钩子', backup: '备份', cert: '证书', system: '系统', svn: 'SVN' }
+const svnActions = { checkout: '检出', update: '更新', commit: '提交' }
+function actionLabel(row) {
+  if (row.category === 'svn') return svnActions[row.action] || row.action
+  return row.action
+}
 const range = ref(null)
 const q = reactive({ actor: '', category: '', keyword: '' })
 const list = ref([])

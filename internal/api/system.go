@@ -20,6 +20,8 @@ import (
 var startedAt = time.Now()
 
 func (s *Server) dashboard(c *gin.Context) {
+	s.svc.ScanLoginLogs()
+	s.svc.ScanSvnClientOps()
 	db := s.app.DB
 	var repos, accounts, groups, alerts, unread, backups7, hookFail7 int64
 	db.Model(&model.SvnRepo{}).Count(&repos)
@@ -36,7 +38,7 @@ func (s *Server) dashboard(c *gin.Context) {
 	var recentAlerts []model.SysAlert
 	db.Where("resolved = ?", false).Order("id desc").Limit(10).Find(&recentAlerts)
 	var recentAudit []model.SysAuditLog
-	db.Order("id desc").Limit(10).Find(&recentAudit)
+	db.Order("created_at desc, id desc").Limit(10).Find(&recentAudit)
 
 	// 获取流量统计
 	traffic := s.getTrafficStats()
@@ -64,7 +66,12 @@ func (s *Server) getTrafficStats() gin.H {
 	}
 }
 
+func (s *Server) trafficSpeed(c *gin.Context) {
+	ok(c, s.svc.NetSpeed())
+}
+
 func (s *Server) auditLogs(c *gin.Context) {
+	s.svc.ScanSvnClientOps()
 	page, size := pageParams(c)
 	q := s.app.DB.Model(&model.SysAuditLog{})
 	if v := c.Query("actor"); v != "" {
@@ -89,7 +96,7 @@ func (s *Server) auditLogs(c *gin.Context) {
 	var total int64
 	q.Count(&total)
 	var list []model.SysAuditLog
-	q.Order("id desc").Offset((page - 1) * size).Limit(size).Find(&list)
+	q.Order("created_at desc, id desc").Offset((page - 1) * size).Limit(size).Find(&list)
 	ok(c, gin.H{"total": total, "list": list})
 }
 
@@ -98,7 +105,8 @@ func (s *Server) getSettings(c *gin.Context) {
 }
 
 // settingsInput is the subset of configuration editable from the Web UI.
-// Storage paths, database DSN and listen address require editing the config file and a restart.
+// Database DSN and listen address require editing the config file and a restart.
+// Backup destinations are managed on the 仓库备份 page, not here.
 type settingsInput struct {
 	Server struct {
 		SessionTimeoutMinutes int `json:"session_timeout_minutes"`
@@ -117,8 +125,7 @@ type settingsInput struct {
 }
 
 type StorageInput struct {
-	ReposDir  string `json:"repos_dir"`
-	BackupDir string `json:"backup_dir"`
+	ReposDir string `json:"repos_dir"`
 }
 
 func (s *Server) saveSettings(c *gin.Context) {
@@ -131,7 +138,6 @@ func (s *Server) saveSettings(c *gin.Context) {
 		cfg.Server.SessionTimeoutMinutes = in.Server.SessionTimeoutMinutes
 		cfg.Network = in.Network
 		cfg.Storage.ReposDir = strings.TrimSpace(in.Storage.ReposDir)
-		cfg.Storage.BackupDir = strings.TrimSpace(in.Storage.BackupDir)
 		in.Log.File = cfg.Log.File
 		cfg.Log = in.Log
 		in.SVN.BinDir = config.NormalizeSVNBinDir(in.SVN.BinDir)
@@ -148,7 +154,6 @@ func (s *Server) saveSettings(c *gin.Context) {
 		failErr(c, err)
 		return
 	}
-	_ = s.app.SyncBackupStorageFromConfig()
 	logx.SetLevel(next.Log.Level)
 	s.app.RefreshSVN()
 	s.app.Components.InvalidateLocal()

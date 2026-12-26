@@ -91,6 +91,44 @@ apache:
 	}
 }
 
+func TestLoadMigratesApacheLocationPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	legacy := `apache:
+  location_path: /vcs
+`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := s.Get()
+	if cfg.Network.LocationPath != "/vcs" {
+		t.Errorf("network.location_path = %q, want migrated /vcs", cfg.Network.LocationPath)
+	}
+	if cfg.AccessPathPrefix() != "/vcs" {
+		t.Errorf("AccessPathPrefix = %q, want /vcs", cfg.AccessPathPrefix())
+	}
+	if cfg.Apache.LocationPath != "" {
+		t.Errorf("apache.location_path should be cleared, got %q", cfg.Apache.LocationPath)
+	}
+}
+
+func TestValidateLocationPath(t *testing.T) {
+	for _, ok := range []string{"/svn", "svn", "/repos/svn", "/svn/"} {
+		if err := ValidateLocationPath(ok); err != nil {
+			t.Errorf("ValidateLocationPath(%q) = %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"/", "/../svn", "/svn/../x"} {
+		if err := ValidateLocationPath(bad); err == nil {
+			t.Errorf("ValidateLocationPath(%q) should fail", bad)
+		}
+	}
+}
+
 // A fresh config defaults to localhost and the historical realm string.
 func TestDefaultRealm(t *testing.T) {
 	s, err := Load(filepath.Join(t.TempDir(), "config.yaml"))

@@ -298,6 +298,8 @@ type Manager struct {
 	apacheErr string
 
 	loginLogs loginLogScanner
+	svnOps    svnOpScanner
+	netSpeed  netSpeedSampler
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -415,7 +417,7 @@ func (m *Manager) applySvnserve() error {
 		_ = f.Close()
 		m.app.Chown(svnLog, false)
 	}
-	args := svnserveArgs(cfg, m.app.ServeRoot(), m.svnserveConf(), svnLog)
+	args := svnserveArgs(cfg, m.app.ServeBase(), m.svnserveConf(), svnLog)
 	sig := fmt.Sprint(args)
 	if m.svnserve.running() && sig == m.svnSig {
 		return nil // passwd/authz changes are picked up by svnserve automatically

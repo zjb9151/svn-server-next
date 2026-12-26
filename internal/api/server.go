@@ -100,6 +100,7 @@ func (s *Server) Handler() http.Handler {
 
 	// read-only endpoints (viewer and admin)
 	a.GET("/dashboard", s.dashboard)
+	a.GET("/dashboard/traffic-speed", s.trafficSpeed)
 	a.GET("/repos", s.listRepos)
 	a.GET("/repos/:id", s.getRepo)
 	a.GET("/repos/:id/tree", s.repoTree)

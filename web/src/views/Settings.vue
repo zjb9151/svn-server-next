@@ -24,6 +24,14 @@
             <el-input v-model="cfg.apache.server_name" placeholder="例如 svn.example.com，留空使用 localhost" />
             <span class="muted" style="display: block; margin-top: 4px">svn:// 与 http(s):// 共用此域名：同时用于 Apache ServerName、检出地址和 SVN 认证域（Realm）；留空或 localhost 时检出地址自动取当前访问地址</span>
           </el-form-item>
+          <el-form-item label="访问路径前缀">
+            <el-input v-model="cfg.network.location_path" placeholder="/svn" />
+            <span class="muted" style="display: block; margin-top: 4px">svn:// 与 http(s):// 共用此前缀。例如 /svn 时检出地址为 svn://host/svn/仓库名 与 http(s)://host/svn/仓库名</span>
+          </el-form-item>
+          <el-form-item label="仓库存储目录">
+            <el-input v-model="cfg.storage.repos_dir" placeholder="例如: D:\svn-repos" />
+            <span class="muted" style="display: block; margin-top: 4px">所有 SVN 仓库数据的根目录。修改后需重启服务。备份存放位置请到「仓库备份」页设置备份路径，保存后立即生效。</span>
+          </el-form-item>
 
           <el-divider content-position="left">svn:// 协议（svnserve）</el-divider>
           <el-form-item label="启用 svn://"><el-switch v-model="cfg.svnserve.enabled" /></el-form-item>
@@ -54,7 +62,6 @@
           </template>
           <el-form-item label="HTTPS 端口"><el-input-number v-model="cfg.apache.https_port" :min="1" :max="65535" /></el-form-item>
           <el-form-item label="HTTP 强制跳转 HTTPS"><el-switch v-model="cfg.apache.force_https" /></el-form-item>
-          <el-form-item label="访问路径前缀"><el-input v-model="cfg.apache.location_path" placeholder="/svn" /></el-form-item>
           <el-form-item label="Apache 运行模式">
             <el-radio-group v-model="cfg.apache.mode">
               <el-radio value="managed">托管（由本程序启动独立 httpd 进程）</el-radio>
@@ -68,10 +75,6 @@
             <el-form-item label="配置检测命令"><el-input v-model="testCmd" placeholder="apachectl -t" /></el-form-item>
             <el-form-item label="重载命令"><el-input v-model="reloadCmd" placeholder="systemctl reload apache2" /></el-form-item>
           </template>
-          <el-divider content-position="left">仓库存储目录（修改后需重启生效）</el-divider>
-          <el-form-item label="仓库存储目录"><el-input v-model="cfg.storage.repos_dir" placeholder="例如: D:\svn-repos" /></el-form-item>
-          <el-form-item label="备份目录"><el-input v-model="cfg.storage.backup_dir" placeholder="例如: D:\svn-backups" /></el-form-item>
-          <p class="muted" style="margin-top: 8px; font-size: 12px">仓库存储目录：所有 SVN 仓库数据的根目录。修改后需重启服务。默认本地备份目录可在此填写；多个备份路径及默认路径请到「仓库备份」页设置，保存后立即生效。</p>
         </el-form>
       </el-tab-pane>
 
@@ -210,7 +213,6 @@
           <el-descriptions-item label="Web 管理监听">{{ cfg.server.listen }}</el-descriptions-item>
           <el-descriptions-item label="数据目录">{{ cfg.storage.data_dir }}</el-descriptions-item>
           <el-descriptions-item label="仓库目录">{{ cfg.storage.repos_dir }}</el-descriptions-item>
-          <el-descriptions-item label="备份目录">{{ cfg.storage.backup_dir }}</el-descriptions-item>
           <el-descriptions-item label="数据库">{{ cfg.database.driver }}</el-descriptions-item>
           <el-descriptions-item label="运行身份">{{ cfg.runtime.run_user || '(当前用户)' }}{{ cfg.runtime.run_group ? ':' + cfg.runtime.run_group : '' }}</el-descriptions-item>
           <el-descriptions-item label="日志文件">{{ cfg.log.file }}</el-descriptions-item>

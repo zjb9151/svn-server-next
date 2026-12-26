@@ -128,14 +128,16 @@ func (a *App) SyncAccess() error {
 		permsByRepo[p.RepoID] = append(permsByRepo[p.RepoID], p)
 	}
 
-	build := func(protocolOn func(model.SvnRepo) bool) []byte {
+	svnPrefix := strings.Trim(a.Cfg.Get().AccessPathPrefix(), "/")
+	build := func(protocolOn func(model.SvnRepo) bool, repoKey func(model.SvnRepo) string) []byte {
 		var b bytes.Buffer
 		b.WriteString(generatedHeader)
 		b.Write(groupSection.Bytes())
 		for _, r := range repos {
+			name := repoKey(r)
 			b.WriteString("\n")
 			if !r.Enabled || !protocolOn(r) {
-				fmt.Fprintf(&b, "# 仓库已禁用或已关闭该协议的访问\n[%s:/]\n* =\n", r.Name)
+				fmt.Fprintf(&b, "# 仓库已禁用或已关闭该协议的访问\n[%s:/]\n* =\n", name)
 				continue
 			}
 			sections := map[string][]string{}
@@ -170,12 +172,12 @@ func (a *App) SyncAccess() error {
 				sections[p.Path] = append(sections[p.Path], fmt.Sprintf("%s = %s", subj, acc))
 			}
 			if len(order) == 0 {
-				fmt.Fprintf(&b, "[%s:/]\n", r.Name)
+				fmt.Fprintf(&b, "[%s:/]\n", name)
 				continue
 			}
 			sort.Strings(order)
 			for _, path := range order {
-				fmt.Fprintf(&b, "[%s:%s]\n%s\n", r.Name, path, strings.Join(sections[path], "\n"))
+				fmt.Fprintf(&b, "[%s:%s]\n%s\n", name, path, strings.Join(sections[path], "\n"))
 			}
 		}
 		return b.Bytes()
@@ -187,8 +189,13 @@ func (a *App) SyncAccess() error {
 	}{
 		{a.PasswdFile(), passwd.Bytes()},
 		{a.HtpasswdFile(), htpasswd.Bytes()},
-		{a.AuthzSvnFile(), build(func(r model.SvnRepo) bool { return r.SvnEnabled })},
-		{a.AuthzHTTPFile(), build(func(r model.SvnRepo) bool { return r.HTTPEnabled })},
+		{a.AuthzSvnFile(), build(func(r model.SvnRepo) bool { return r.SvnEnabled }, func(r model.SvnRepo) string {
+			if svnPrefix == "" {
+				return r.Name
+			}
+			return svnPrefix + "/" + r.Name
+		})},
+		{a.AuthzHTTPFile(), build(func(r model.SvnRepo) bool { return r.HTTPEnabled }, func(r model.SvnRepo) string { return r.Name })},
 	}
 	for _, f := range files {
 		if err := a.WriteFile(f.path, f.data, 0o640); err != nil {

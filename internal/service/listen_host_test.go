@@ -23,7 +23,7 @@ func newListenTestManager(t *testing.T, mutate func(c *config.Config)) *Manager 
 func TestSvnserveUsesGlobalListenHost(t *testing.T) {
 	m := newListenTestManager(t, func(c *config.Config) { c.Network.ListenHost = "192.168.1.10" })
 	cfg := m.app.Cfg.Get()
-	args := svnserveArgs(cfg, m.app.ServeRoot(), m.svnserveConf(), "/logs/svnserve-access.log")
+	args := svnserveArgs(cfg, m.app.ServeBase(), m.svnserveConf(), "/logs/svnserve-access.log")
 	if !strings.Contains(strings.Join(args, " "), "--listen-host 192.168.1.10") {
 		t.Fatalf("svnserve args missing global listen host: %v", args)
 	}
@@ -37,7 +37,7 @@ func TestSvnserveUsesGlobalListenHost(t *testing.T) {
 func TestSvnserveUsesWildcardListenHost(t *testing.T) {
 	m := newListenTestManager(t, func(c *config.Config) { c.Network.ListenHost = "" })
 	cfg := m.app.Cfg.Get()
-	args := svnserveArgs(cfg, m.app.ServeRoot(), m.svnserveConf(), "/log")
+	args := svnserveArgs(cfg, m.app.ServeBase(), m.svnserveConf(), "/log")
 	if got := listenHostFromArgs(args); got != "0.0.0.0" {
 		t.Fatalf("listenHostFromArgs = %q, want 0.0.0.0", got)
 	}
@@ -55,6 +55,9 @@ func TestManagedConfUsesGlobalListenHost(t *testing.T) {
 	})
 	cfg := m.app.Cfg.Get()
 	conf := m.managedConf(cfg, "### site\n")
+	if !strings.Contains(conf, "env=SVN-ACTION") {
+		t.Errorf("managedConf missing SVN operational log:\n%s", conf)
+	}
 	for _, want := range []string{"Listen 192.168.1.10:8180", "Listen 192.168.1.10:8443"} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("managedConf missing %q:\n%s", want, conf)
@@ -72,6 +75,33 @@ func TestManagedConfUsesGlobalListenHost(t *testing.T) {
 
 // With the default wildcard address Apache keeps its historical output: a bare port
 // and "*:<port>" virtual hosts, so existing installations are unaffected.
+func TestSvnserveRootUsesSharedPathPrefix(t *testing.T) {
+	m := newListenTestManager(t, func(c *config.Config) {
+		c.Network.LocationPath = "/vcs"
+		c.Apache.HTTPEnabled = true
+		c.Apache.HTTPPort = 8180
+	})
+	if m.app.ServeBase() == m.app.ServeRoot() {
+		t.Fatal("serve root should sit under the shared path prefix")
+	}
+	args := svnserveArgs(m.app.Cfg.Get(), m.app.ServeBase(), m.svnserveConf(), "/log")
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "-r "+m.app.ServeBase()) {
+		t.Fatalf("svnserve should use serve base as virtual root: %v", args)
+	}
+	site := m.siteConf(m.app.Cfg.Get(), "", "")
+	if !strings.Contains(site, "<Location /vcs>") {
+		t.Fatalf("apache location missing shared prefix:\n%s", site)
+	}
+	if !strings.Contains(site, filepathToSlash(m.app.ServeRoot())) && !strings.Contains(site, m.app.ServeRoot()) {
+		t.Fatalf("apache parent path missing prefixed serve root:\n%s", site)
+	}
+}
+
+func filepathToSlash(p string) string {
+	return strings.ReplaceAll(p, `\`, `/`)
+}
+
 func TestManagedConfWildcardUnchanged(t *testing.T) {
 	m := newListenTestManager(t, func(c *config.Config) {
 		c.Network.ListenHost = "0.0.0.0"

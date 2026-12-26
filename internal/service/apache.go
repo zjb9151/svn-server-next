@@ -21,7 +21,7 @@ func q(p string) string { return `"` + filepath.ToSlash(p) + `"` }
 // The same htpasswd/authz files as svnserve are used, so one account set covers both protocols.
 func (m *Manager) siteConf(cfg config.Config, certFile, keyFile string) string {
 	var b strings.Builder
-	loc := strings.TrimRight(cfg.Apache.LocationPath, "/")
+	loc := cfg.AccessPathPrefix()
 	location := func() {
 		fmt.Fprintf(&b, `    <Location %s>
         DAV svn
@@ -116,12 +116,14 @@ ErrorLog %s
 LogLevel warn
 LogFormat "%%h %%l %%u %%t \"%%r\" %%>s %%b" common
 CustomLog %s common
+LogFormat "%%t %%u %%h \"%%U\" \"%%{SVN-ACTION}e\"" svnaction
+CustomLog %s svnaction env=SVN-ACTION
 TypesConfig %s
 <Directory />
     AllowOverride None
     Require all denied
 </Directory>
-`, cfg.Apache.ServerName, q(filepath.Join(logs, "apache-error.log")), q(filepath.Join(logs, "apache-access.log")), q(m.mimeTypes(cfg)))
+`, cfg.Apache.ServerName, q(filepath.Join(logs, "apache-error.log")), q(filepath.Join(logs, "apache-access.log")), q(filepath.Join(logs, apacheSVNActionLogName)), q(m.mimeTypes(cfg)))
 	b.WriteString(site)
 	return b.String()
 }
@@ -290,6 +292,7 @@ func (m *Manager) applyExternal(cfg config.Config, enabled bool, certFile, keyFi
 		var b bytes.Buffer
 		b.WriteString("### 此文件由 svn-server-next 自动生成，请勿手动修改\n")
 		appendListenDirectives(&b, cfg)
+		fmt.Fprintf(&b, "LogFormat \"%%t %%u %%h \\\"%%U\\\" \\\"%%{SVN-ACTION}e\\\"\" svnaction\nCustomLog %s svnaction env=SVN-ACTION\n", q(filepath.Join(m.logDir(), apacheSVNActionLogName)))
 		b.WriteString(m.siteConf(cfg, certFile, keyFile))
 		content = b.String()
 	} else {

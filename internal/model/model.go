@@ -314,6 +314,8 @@ type SysAuditLog struct {
 	IP        string    `gorm:"size:64" json:"ip"`
 	Success   bool      `json:"success"`
 	CreatedAt time.Time `gorm:"index" json:"created_at"`
+	// Fingerprint deduplicates SVN client operations imported from access logs.
+	Fingerprint *string `gorm:"size:191;uniqueIndex" json:"-"`
 }
 
 func (SysAuditLog) TableName() string { return "sys_audit_log" }

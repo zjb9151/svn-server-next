@@ -45,7 +45,7 @@ func (m *Manager) ScanLoginLogs() {
 	latest := map[string]time.Time{}
 	logs := m.logDir()
 	m.scanLoginFile(filepath.Join(logs, svnserveAccessLogName), parseSvnserveLoginLine, latest)
-	loc := strings.TrimRight(m.app.Cfg.Get().Apache.LocationPath, "/")
+	loc := m.app.Cfg.Get().AccessPathPrefix()
 	m.scanLoginFile(filepath.Join(logs, apacheAccessLogName), func(line string) (string, time.Time, bool) {
 		return parseApacheLoginLine(line, loc)
 	}, latest)

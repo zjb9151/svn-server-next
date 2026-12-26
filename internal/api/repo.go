@@ -43,13 +43,13 @@ func (s *Server) repoURLs(c *gin.Context, v *repoView) {
 			host = strings.Split(h, ":")[0]
 		}
 	}
-	loc := strings.TrimRight(cfg.Apache.LocationPath, "/")
+	loc := cfg.AccessPathPrefix()
 	if cfg.Svnserve.Enabled && v.SvnEnabled {
 		port := ""
 		if cfg.Svnserve.Port != 3690 {
 			port = ":" + strconv.Itoa(cfg.Svnserve.Port)
 		}
-		v.SvnURL = fmt.Sprintf("svn://%s%s/%s", host, port, v.Name)
+		v.SvnURL = fmt.Sprintf("svn://%s%s%s/%s", host, port, loc, v.Name)
 	}
 	if cfg.Apache.HTTPEnabled && v.HTTPEnabled {
 		port := ""

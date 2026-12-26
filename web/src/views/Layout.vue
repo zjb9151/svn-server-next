@@ -25,10 +25,12 @@
       </router-link>
 
       <div class="svc-box">
-        <span class="dot" :class="svcOk ? 'ok' : 'bad'" />
-        <div>
-          <div class="svc-title">SVN 服务{{ svcOk ? '已就绪' : '异常' }}</div>
-          <div class="svc-sub">{{ svcText }}</div>
+        <div v-for="item in svcItems" :key="item.key" class="svc-row">
+          <span class="dot" :class="item.tone" />
+          <div>
+            <div class="svc-title">{{ item.title }}</div>
+            <div class="svc-sub">{{ item.sub }}</div>
+          </div>
         </div>
       </div>
     </aside>
@@ -155,12 +157,29 @@ const section = computed(() => allNav.value.find((n) => n.to === active.value)?.
 watch(() => route.path, () => (ui.crumb = ''))
 
 const svnserve = computed(() => ui.services.find((s) => s.name === 'svnserve'))
-const svcOk = computed(() => ui.services.length > 0 && ui.services.every((s) => !s.enabled || s.running))
-const svcText = computed(() => {
-  const s = svnserve.value
-  if (!s) return '状态加载中'
-  return s.enabled ? `SVN · 端口 ${s.ports?.[0]?.port}` : 'svnserve 未启用'
-})
+const apache = computed(() => ui.services.find((s) => s.name === 'apache'))
+
+function serviceReady(s) {
+  if (!s?.enabled || !s.running) return false
+  const ports = s.ports || []
+  return ports.length === 0 || ports.every((p) => p.listening)
+}
+
+function serviceItem(key, label, s, subWhenEnabled) {
+  if (!ui.services.length) return { key, tone: '', title: label, sub: '状态加载中' }
+  if (!s) return { key, tone: 'bad', title: `${label}异常`, sub: '未获取到状态' }
+  if (!s.enabled) return { key, tone: 'off', title: `${label}未启用`, sub: `${label}已关闭` }
+  const ok = serviceReady(s)
+  return { key, tone: ok ? 'ok' : 'bad', title: `${label}${ok ? '已就绪' : '异常'}`, sub: subWhenEnabled(s) }
+}
+
+const svcItems = computed(() => [
+  serviceItem('svn', 'SVN 服务', svnserve.value, (s) => `SVN · 端口 ${s.ports?.[0]?.port ?? '-'}`),
+  serviceItem('http', 'HTTP 服务', apache.value, (s) => {
+    const parts = (s.ports || []).map((p) => `${String(p.proto || 'http').toUpperCase()} · 端口 ${p.port}`)
+    return parts.join(' / ') || 'HTTP · 端口 -'
+  }),
+])
 
 function doSearch() {
   router.push({ path: '/repos', query: q.value ? { q: q.value } : {} })
@@ -289,12 +308,17 @@ async function savePw() {
 .svc-box {
   margin-top: auto;
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  gap: 8px;
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 10px 12px;
   background: #fafcfe;
+}
+.svc-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 .svc-title {
   font-size: 12px;
@@ -314,6 +338,9 @@ async function savePw() {
 .dot.ok {
   background: #18b663;
   box-shadow: 0 0 0 3px rgba(24, 182, 99, 0.15);
+}
+.dot.off {
+  background: #b7c2cc;
 }
 .dot.bad {
   background: #e5484d;

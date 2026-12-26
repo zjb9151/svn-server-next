@@ -320,7 +320,7 @@ func (a *App) UpdateBackupStorage(id uint, in BackupStorageInput, act Actor) (*B
 	return &view, nil
 }
 
-// SaveBackupStorage updates the default destination. Kept for tests and settings sync.
+// SaveBackupStorage updates the default destination. Kept for tests.
 func (a *App) SaveBackupStorage(in BackupStorageInput, act Actor) (*BackupStorageView, error) {
 	row, err := a.ensureDefaultBackupStorage()
 	if err != nil {
@@ -452,26 +452,6 @@ func (a *App) syncLocalBackupDir(path string) error {
 		c.Storage.BackupDir = path
 	})
 	return err
-}
-
-// SyncBackupStorageFromConfig updates the default local destination when 系统设置 saves backup_dir.
-func (a *App) SyncBackupStorageFromConfig() error {
-	row, err := a.ensureDefaultBackupStorage()
-	if err != nil {
-		return err
-	}
-	if row.Protocol != "" && row.Protocol != backupstore.ProtocolLocal {
-		return nil
-	}
-	path := a.Cfg.Get().Storage.BackupDir
-	row.Protocol = backupstore.ProtocolLocal
-	row.Path = path
-	row.Host, row.Share, row.Port = "", "", 0
-	if row.Name == "" {
-		row.Name = "默认路径"
-	}
-	row.IsDefault = true
-	return a.DB.Save(&row).Error
 }
 
 func (a *App) credsForLocator(locator string, storageID uint) (backupstore.Dest, error) {

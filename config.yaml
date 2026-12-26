@@ -6,6 +6,7 @@ server:
     init_admin_password: ""
 network:
     listen_host: 0.0.0.0
+    location_path: /svn
 log:
     level: info
     file: C:\Projects\svn-server-next\data\logs\svn-server-next.log
@@ -34,7 +35,6 @@ apache:
     https_port: 443
     force_https: false
     server_name: localhost
-    location_path: /svn
     mode: managed
     binary: C:\Projects\svn-server-next\data\runtime\apache\bin\httpd.exe
     server_root: C:\Projects\svn-server-next\data\runtime\apache

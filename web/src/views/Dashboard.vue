@@ -9,6 +9,23 @@
           </div>
           <div class="icon-tile" :class="s.icon"><el-icon><component :is="s.icon" /></el-icon></div>
         </div>
+        <div class="panel stat">
+          <div>
+            <div class="stat-k">实时流量</div>
+            <div class="traffic-speeds">
+              <div class="traffic-speed up">↑ {{ fmtSpeed(speed.upload_bps) }}</div>
+              <div class="traffic-speed down">↓ {{ fmtSpeed(speed.download_bps) }}</div>
+            </div>
+          </div>
+          <div class="icon-tile" title="上下行网速">
+            <svg class="traffic-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8 19V6.5" />
+              <path d="M4.8 9.4 8 5.8l3.2 3.6" />
+              <path d="M16 5v12.5" />
+              <path d="M12.8 14.6 16 18.2l3.2-3.6" />
+            </svg>
+          </div>
+        </div>
       </div>
 
       <div class="panel">
@@ -113,7 +130,7 @@
             <div v-for="l in data.recent_audit" :key="l.id" class="audit-item">
               <span class="muted">{{ fmtTime(l.created_at) }}</span>
               <span style="margin: 0 12px">{{ l.actor }}</span>
-              <span class="chip" :class="l.success ? '' : 'danger'">{{ l.category }}/{{ l.action }}</span>
+              <span class="chip" :class="l.success ? '' : 'danger'">{{ opLabel(l) }}</span>
               <span style="margin-left: auto; color: var(--text-2); font-size: 12px">{{ l.target }}</span>
             </div>
           </template>
@@ -128,11 +145,12 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Folder, User, UserFilled, DocumentCopy, Warning, CircleCloseFilled, ArrowUp, ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import http, { fmtSize, fmtTime } from '../api'
+import http, { fmtSize, fmtSpeed, fmtTime } from '../api'
 import { isAdmin, ui } from '../store'
 
 const router = useRouter()
 const data = ref(null)
+const speed = ref({ upload_bps: 0, download_bps: 0 })
 const certStatus = { expiring: '即将过期', expired: '已过期', error: '签发失败' }
 const loading = ref({})
 
@@ -185,6 +203,12 @@ function displayVer(row) {
   if (row.mode && row.version) return `${row.mode} · ${row.version}`
   return row.mode || row.version || '-'
 }
+function opLabel(l) {
+  if (l.category === 'svn') {
+    return { checkout: '检出', update: '更新', commit: '提交' }[l.action] || l.action
+  }
+  return `${l.category}/${l.action}`
+}
 
 const stats = computed(() => {
   const d = data.value
@@ -205,6 +229,14 @@ async function load() {
   data.value = await http.get('/dashboard')
 }
 
+async function loadSpeed() {
+  try {
+    speed.value = await http.get('/dashboard/traffic-speed', { silent: true })
+  } catch {
+    // Keep the last successful reading when a poll fails.
+  }
+}
+
 async function controlService(name, action) {
   loading.value[`${name}-${action}`] = true
   try {
@@ -218,11 +250,17 @@ async function controlService(name, action) {
   }
 }
 let timer
+let speedTimer
 onMounted(() => {
   load()
+  loadSpeed()
   timer = setInterval(load, 15000)
+  speedTimer = setInterval(loadSpeed, 1000)
 })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  clearInterval(speedTimer)
+})
 </script>
 
 <style scoped>
@@ -234,6 +272,32 @@ onBeforeUnmount(() => clearInterval(timer))
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 16px;
   margin-bottom: 16px;
+}
+.traffic-speeds {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.traffic-speed {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.traffic-speed.up {
+  color: #18a35c;
+}
+.traffic-speed.down {
+  color: #409eff;
+}
+.traffic-icon {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .stat {
   display: flex;

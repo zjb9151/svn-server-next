@@ -32,13 +32,21 @@ func (a *App) RepoPath(name string) string {
 	return filepath.Join(a.Cfg.Get().Storage.ReposDir, name)
 }
 
-// ServeRoot is the internal directory exposed to svnserve (-r) and Apache (SVNParentPath).
-// Every registered repository has a directory link named after it inside ServeRoot, so
-// repositories can live anywhere on disk without creating links inside the user-visible
-// storage repos_dir (where a link looks like a duplicate directory and may be deleted by
-// mistake in a file manager).
-func (a *App) ServeRoot() string {
+// ServeBase is the svnserve virtual root (-r). Checkout URLs include the shared path
+// prefix, so repositories are published under ServeBase/<prefix>/<name>.
+func (a *App) ServeBase() string {
 	return filepath.Join(a.Cfg.Get().Storage.DataDir, "runtime", "serve-root")
+}
+
+// ServeRoot is the directory exposed to Apache (SVNParentPath) and holding a directory
+// link named after every registered repository. It sits under ServeBase at the shared
+// URL prefix so svn:// and http(s):// both resolve <prefix>/<name>.
+func (a *App) ServeRoot() string {
+	prefix := strings.Trim(a.Cfg.Get().AccessPathPrefix(), "/")
+	if prefix == "" {
+		return a.ServeBase()
+	}
+	return filepath.Join(append([]string{a.ServeBase()}, strings.Split(prefix, "/")...)...)
 }
 
 func (a *App) GetRepo(id uint) (*model.SvnRepo, error) {
@@ -457,6 +465,9 @@ func (a *App) SyncServeLinks() error {
 	if err := os.MkdirAll(a.ServeRoot(), 0o755); err != nil {
 		return err
 	}
+	if err := a.cleanupServeBase(); err != nil {
+		return err
+	}
 	want := map[string]bool{}
 	for _, r := range repos {
 		want[r.Name] = true
@@ -485,7 +496,36 @@ func (a *App) SyncServeLinks() error {
 			_ = removeDirLink(p)
 		}
 	}
-	return nil
+	return a.cleanupServeBase()
+}
+
+// cleanupServeBase removes leftover serve links from the previous layout, where
+// repositories were published directly under serve-root, and from earlier path prefixes.
+func (a *App) cleanupServeBase() error {
+	base := a.ServeBase()
+	root := a.ServeRoot()
+	return filepath.Walk(base, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if sameDir(p, base) {
+			return nil
+		}
+		if sameDir(p, root) || pathWithin(p, root) || pathWithin(root, p) {
+			if isDirLink(p) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if isDirLink(p) {
+			_ = removeDirLink(p)
+			return filepath.SkipDir
+		}
+		return nil
+	})
 }
 
 func sameDir(a, b string) bool {
@@ -797,7 +837,7 @@ func (a *App) checkSafeRepoRemoval(p string) error {
 	if sameDir(abs, filepath.Dir(abs)) {
 		return fmt.Errorf("拒绝删除根目录 %s", abs)
 	}
-	for _, protected := range []string{cfg.Storage.DataDir, cfg.Storage.ReposDir, a.ServeRoot(), cfg.Storage.BackupDir, cfg.Storage.CertDir, cfg.Storage.SecretDir} {
+	for _, protected := range []string{cfg.Storage.DataDir, cfg.Storage.ReposDir, a.ServeBase(), a.ServeRoot(), cfg.Storage.BackupDir, cfg.Storage.CertDir, cfg.Storage.SecretDir} {
 		if strings.TrimSpace(protected) == "" {
 			continue
 		}

@@ -417,7 +417,7 @@ func (m *Manager) installApacheStandalone(root string) error {
 	// 先按新布局解析模块并校验，确认可用后再写入配置，避免把不可用的路径保存下来。
 	next := config.ResolveApache(config.ApacheConfig{
 		Mode: "managed", HTTPPort: m.cfg.Get().Apache.HTTPPort, HTTPSPort: m.cfg.Get().Apache.HTTPSPort,
-		LocationPath: m.cfg.Get().Apache.LocationPath, ServerRoot: root, Binary: binary,
+		ServerRoot: root, Binary: binary,
 	})
 	if missing := config.ApacheMissingModules(next.Modules, real); len(missing) > 0 {
 		return fmt.Errorf("Apache 已解包到 %s，但缺少模块: %s（请确认软件源提供 mod_dav_svn/libapache2-mod-svn 包）",
